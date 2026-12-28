@@ -195,6 +195,34 @@ Audit of `/masters` (TradingMasters) and `/masters-matrix` (MasterMatrix), which
 
 Verified: 355 tests (2 new: fundamental masters refuse to invent valuation without P/E, and use real P/E when provided), `tsc --noEmit` clean, build emits `dist/assets/index-BPXm3iKF.js`. Headless `/masters` render confirmed honest output on AAPL: Buffett `P/E 39.4` + "no balance-sheet data" hedge, Lynch `PEG (est.) 3.15` + "Growth Proxy", Greenblatt `Earnings Yield (1/P/E) 2.5%` + `Quality Proxy`, and the disclosure strip present. (The recorded-today bug was a misread — `recordToday` closes over the hook's full analyzed state, not the filtered view, so no fix was needed there.)
 
+### 2.16 `/ledger` — Strategy Comparison + Readable Transaction History (`45f45d5`)
+
+Audit found that the cloud ledger was driven by a **stale** `stockpulse_master_matrix` snapshot (368 snapshots ending 2026-09-09, updated only when a browser visited `/masters-matrix`), so 6 of 7 personas were trading on 3½-month-old signals; the UI also showed only raw BUY/SELL fills, had a misleading Positions "Target" column header that displayed P/L, and capped history silently at 30 rows.
+
+**Five new traders (rule-based, deterministic — no AI/ML):**
+| Trader | Strategy | Rule |
+|--------|----------|------|
+| Clara (`trend`) | 50/200 SMA | Golden-cross trend follower; needs 200 bars |
+| Oscar (`meanrev`) | RSI(14) + 20d z-score | Buys ≤32 RSI & ≤-1.2σ, sells ≥62 RSI or ≥+0.5σ |
+| Vera (`breakout`) | Donchian 20/10 + ATR | 20-day high breakout on ≥1.1× volume, 2×ATR stop, 10-day low exit |
+| Hugo (`lowvol`) | Low-vol guard | Annualized 20d vol ≤22% & above SMA100; exits ≥32% vol or below SMA100 |
+| Index Basket (`basket`) | Buy & hold control | Deterministic equal-weight 10-name basket, `noExit: true` (no stops/targets) |
+
+**Engine & parity:**
+- `src/lib/tradeSimulator.ts` gained `computeBarIndicators`, the 5 decision suppliers, `PERSONA_IDS`, `noExit` signal support (`stop: null`, `target: null`, `note: 'open (buy-and-hold)'`), and `replayAccounts` (moved out of `ledgerMerge.ts`, re-exported there). `useTradeLedger.decisionFor` and `simulateDay` call the shared indicators; `momentum` now uses the same SMA20 instead of a separate fetch.
+- `scripts/gen-deno-ledger.cjs` regenerates `supabase/functions/simulate-ledger/masterAnalysis.ts` and `tradeSimulator.ts` from the browser sources. `simulate-ledger/index.ts` now scores the full index universe **fresh from `stock_historical` bars + session closes** (300 newest bars/symbol, official close as fill), replacing the stale matrix snapshot, and runs all 12 personas with identical semantics.
+- `src/lib/ledgerView.ts` gained `roundTrips` (FIFO entry→exit pairing with entry/exit price, holding days, realized P/L %, exit reason, OPEN rows), `filterRoundTrips`, `sortRoundTrips`, and `strategyScorecard` (total return, win rate, avg trade return, max drawdown, fills, days invested).
+
+**`/ledger` page:**
+- **Strategy Scorecard** ranked by total return with best-so-far badge, win rate, avg trade, max DD, fills, days invested, and the honest disclosure (no fees/slippage/taxes, daily closes, control benchmark, later-added personas start at $100k on their first day).
+- **Daily Equity** for the selected trader plus an Index Basket benchmark column; Positions table fixed (Stop/Target columns now show numbers or `—`, no longer P/L); silent 30-trade cap replaced by 100/page pagination.
+- **Transaction History** defaults to readable round trips (entry date/$, exit date/$, days held, realized P/L and %, exit reason badge), with a **Raw fills** toggle; Decisions panel keeps all signals incl. HOLDs.
+
+- **Cloud fill hygiene**: `simulate-ledger/index.ts` now canonicalizes legacy same-(persona, date, symbol, side) duplicate fills (`dedupeFills`, keeping the larger notional) alongside `healSameDayConflicts`, then rebuilds accounts from those fills before simulating a day.
+- **Deployed**: `simulate-ledger` edge fn deployed with `--no-verify-jwt --yes` from repo root; `/api/ledger/rerun` re-simulated `2026-12-24` with 12 personas / 80-symbol fresh universe / 632 fills; `node scripts/validate-ledger.cjs` PASS.
+
+Verified: 365 tests across 27 files, `tsc --noEmit` clean, build emits `dist/assets/index-B6u-mu7D.js`. Headless `/ledger` render confirmed 12-row scorecard, 72-row Daily Equity with Index Basket benchmark column, numeric Positions Stop/Target + Unrealized P/L, per-person and global round-trip tables (entry/exit/days/P/L/exit reason), disclosure strip, and Raw fills toggle.
+
 ---
 
 ## 3. Current Architecture
