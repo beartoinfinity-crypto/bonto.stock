@@ -15,6 +15,14 @@ import {
   contrarianDecision,
   momentumDecision,
   agentDecision,
+  basketDecision,
+  basketSymbols,
+  breakoutDecision,
+  computeBarIndicators,
+  lowVolDecision,
+  meanReversionDecision,
+  replayAccounts,
+  trendDecision,
   PersonaDaySignals,
   PersonAccount,
   Position,
@@ -263,5 +271,60 @@ describe('tradeSimulator — daily performance history', () => {
     const series = dailyPnlSeries(history, 'value', STARTING_CASH);
     expect(series.map(s => s.date)).toEqual(['2026-01-02', '2026-01-04']);
     expect(series[1].pnl).toBe(500); // 101k - 100.5k (delta over the gap)
+  });
+});
+
+describe('tradeSimulator — bar-derived strategies and benchmark', () => {
+  it('basketSymbols picks a deterministic unbiased sample', () => {
+    const symbols = Array.from({ length: 50 }, (_, i) => `S${i}`);
+    expect(basketSymbols(symbols)).toEqual(basketSymbols([...symbols].reverse()));
+    expect(basketSymbols(symbols)).toHaveLength(10);
+    expect(new Set(basketSymbols(symbols)).size).toBe(10);
+  });
+
+  it('noExit BUY skips default stops/targets and survives replayAccounts', () => {
+    const sig = basketDecision('AAPL', 200);
+    expect(sig.noExit).toBe(true);
+    const d = day('basket', { buySignals: [sig], watch: [sig] });
+    const { account, trades } = runDayForPerson(acct({ personaId: 'basket' }), d);
+    expect(trades[0].note).toBe('open (buy-and-hold)');
+    expect(account.positions[0].stop).toBeNull();
+    expect(account.positions[0].target).toBeNull();
+
+    const replayed = replayAccounts(trades);
+    expect(replayed.basket.positions[0].stop).toBeNull();
+    expect(replayed.basket.positions[0].target).toBeNull();
+    expect(replayed.value.positions).toHaveLength(0);
+  });
+
+  it('trendDecision requires 200 bars and fires only on golden-cross alignment', () => {
+    const bars = (last: number) => Array.from({ length: 200 }, (_, i) => ({ close: i < 100 ? 100 : last }));
+    expect(trendDecision('AAPL', 165, computeBarIndicators(bars(160).slice(0, 199))).action).toBe('HOLD');
+    expect(trendDecision('AAPL', 165, computeBarIndicators(bars(160))).action).toBe('BUY');
+    expect(trendDecision('AAPL', 85, computeBarIndicators(bars(90))).action).toBe('SELL');
+  });
+
+  it('meanReversionDecision fades oversold RSI and exits on the bounce', () => {
+    const dips = Array.from({ length: 30 }, (_, i) => ({ close: i < 25 ? 100 : 100 - (i - 24) * 4 }));
+    const buy = meanReversionDecision('AAPL', 84, computeBarIndicators(dips));
+    expect(buy.action).toBe('BUY');
+    const bounce = Array.from({ length: 30 }, (_, i) => ({ close: i < 25 ? 100 : 100 + (i - 24) * 4 }));
+    expect(meanReversionDecision('AAPL', 120, computeBarIndicators(bounce)).action).toBe('SELL');
+  });
+
+  it('breakoutDecision uses prior 20-day high and ATR stop', () => {
+    const flat = Array.from({ length: 30 }, () => ({ close: 100, high: 100, low: 100, volume: 1000 }));
+    flat[flat.length - 1] = { close: 115, high: 115, low: 105, volume: 2000 };
+    const sig = breakoutDecision('AAPL', 115, computeBarIndicators(flat));
+    expect(sig.action).toBe('BUY');
+    expect(sig.stopLoss).toBeLessThan(115);
+    expect(sig.takeProfit).toBeNull();
+  });
+
+  it('lowVolDecision requires 100 bars and screens on vol + SMA100', () => {
+    const calm = Array.from({ length: 110 }, () => ({ close: 100 }));
+    expect(lowVolDecision('AAPL', 100, computeBarIndicators(calm.slice(0, 99))).action).toBe('HOLD');
+    expect(lowVolDecision('AAPL', 100, computeBarIndicators(calm)).action).toBe('BUY');
+    expect(lowVolDecision('AAPL', 90, computeBarIndicators(calm)).action).toBe('SELL');
   });
 });

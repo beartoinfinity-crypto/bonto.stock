@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createLedger } from '@/lib/tradeSimulator';
+import { createLedger, PERSONA_IDS } from '@/lib/tradeSimulator';
 import type { StockData } from '@/lib/stockData';
 
 const { storedSpy } = vi.hoisted(() => {
@@ -94,7 +94,7 @@ describe('simulateDay integration (offline first-run)', () => {
   it('produces trades even when network is fully unavailable', async () => {
     const next = await simulateDay(createLedger(), '2026-01-02');
     expect(next.lastRunDate).toBe('2026-01-02');
-    expect(next.decisions).toHaveLength(7);
+    expect(next.decisions).toHaveLength(PERSONA_IDS.length);
     for (const r of next.decisions) expect(r.decisions.length).toBeGreaterThan(0);
     // Regression: the universe once silently contained `undefined`, crashing
     // runDayForPerson and leaving the ledger untouched.
@@ -153,7 +153,7 @@ describe('simulateDay integration (offline first-run)', () => {
     expect(persisted.lastRunDate).toBe('2026-01-02');
     expect(persisted.accounts).toBeDefined();
     expect(persisted.trades.length).toBe(next.trades.length);
-    expect(persisted.decisions.length).toBe(7);
+    expect(persisted.decisions.length).toBe(PERSONA_IDS.length);
   });
 
   it('appends trades across days (no history is ever dropped)', async () => {
@@ -178,13 +178,13 @@ describe('simulateDay integration (offline first-run)', () => {
     mem.clear();
     const afterDay1 = await simulateDay(createLedger(), '2026-01-02');
     const day1Log = afterDay1.decisions.length;
-    expect(day1Log).toBe(7);
+    expect(day1Log).toBe(PERSONA_IDS.length);
     // Same-day re-run is a write-protected no-op (a day runs once); a different
     // day appends.
     const rerunSame = await simulateDay(afterDay1, '2026-01-02');
-    expect(rerunSame.decisions.length).toBe(7);
+    expect(rerunSame.decisions.length).toBe(PERSONA_IDS.length);
     const newDay = await simulateDay(rerunSame, '2026-01-05');
-    expect(newDay.decisions.length).toBe(14);
+    expect(newDay.decisions.length).toBe(PERSONA_IDS.length * 2);
     // Expose what's stored for a future audit.
     const audit = newDay.decisions.map(l => `${l.personaId}:${l.date}:${l.decisions.length}`);
     console.log('AUDIT_DAYS', JSON.stringify(audit));

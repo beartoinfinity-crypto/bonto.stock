@@ -1,13 +1,17 @@
 import { describe, it, expect } from 'vitest';
-import { createLedger, DailyDecisionLog, Trade } from './tradeSimulator';
+import { createLedger, DailyDecisionLog, replayAccounts, Trade } from './tradeSimulator';
 import {
   DEFAULT_VIEW_FILTERS,
   distinctDates,
   filterDecisions,
   filterTrades,
   flatDecisions,
+  filterRoundTrips,
+  roundTrips,
   sortDecisions,
+  sortRoundTrips,
   sortTrades,
+  strategyScorecard,
   ViewFilters,
 } from './ledgerView';
 
@@ -101,5 +105,62 @@ describe('round-trips through simulateDay', () => {
   it('produces filterable accumulated data', async () => {
     // lightweight sanity that a stored ledger feeds flatDecisions/filterTrades
     expect(typeof createLedger).toBe('function');
+  });
+});
+
+describe('roundTrips', () => {
+  it('pairs FIFO buys with sells and computes return, holding days and exit reason', () => {
+    const rows = roundTrips([
+      { id: 'b1', date: '2026-01-02', personaId: 'value', symbol: 'AAPL', action: 'BUY', qty: 10, price: 100, value: 1000, realizedPnl: 0, note: 'open' },
+      { id: 'b2', date: '2026-01-03', personaId: 'value', symbol: 'AAPL', action: 'BUY', qty: 5, price: 120, value: 600, realizedPnl: 0, note: 'open' },
+      { id: 's1', date: '2026-01-12', personaId: 'value', symbol: 'AAPL', action: 'SELL', qty: 10, price: 110, value: 1100, realizedPnl: 100, note: 'exit (take-profit hit)' },
+    ]);
+    expect(rows).toHaveLength(2); // one closed, one still open
+    const closed = rows.find(r => r.status === 'CLOSED')!;
+    expect(closed).toMatchObject({ entryPrice: 100, exitPrice: 110, qty: 10, holdingDays: 10, realizedPnl: 100, returnPct: 10, exitReason: 'take-profit hit' });
+    const open = rows.find(r => r.status === 'OPEN')!;
+    expect(open).toMatchObject({ entryPrice: 120, qty: 5, exitDate: null, exitReason: null });
+  });
+
+  it('keeps an unmatched legacy sell instead of dropping the fill', () => {
+    const rows = roundTrips([
+      { id: 's1', date: '2026-01-05', personaId: 'value', symbol: 'AAPL', action: 'SELL', qty: 4, price: 200, value: 800, realizedPnl: -40, note: 'exit (signal flipped to sell)' },
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ entryPrice: null, exitPrice: 200, realizedPnl: -40, returnPct: null });
+  });
+
+  it('filters and sorts round trips', () => {
+    const rows = roundTrips(trades);
+    expect(filterRoundTrips(rows, { ...DEFAULT_VIEW_FILTERS, persona: 'value' })).toHaveLength(1);
+    expect(filterRoundTrips(rows, { ...DEFAULT_VIEW_FILTERS, action: 'OPEN' })).toHaveLength(1);
+    expect(sortRoundTrips(rows, 'return')[0].symbol).toBe('AAPL');
+  });
+});
+
+describe('strategyScorecard', () => {
+  it('computes per-persona returns, win rate, drawdown and days invested', () => {
+    const ledger = createLedger();
+    // One closed winning trip for value, one open position for basket.
+    ledger.trades = [
+      { id: 't1', date: '2026-01-02', personaId: 'value', symbol: 'AAPL', action: 'BUY', qty: 10, price: 100, value: 1000, realizedPnl: 0, note: 'open' },
+      { id: 't2', date: '2026-01-05', personaId: 'value', symbol: 'AAPL', action: 'SELL', qty: 10, price: 110, value: 1100, realizedPnl: 100, note: 'exit (take-profit hit)' },
+      { id: 't3', date: '2026-01-02', personaId: 'basket', symbol: 'MSFT', action: 'BUY', qty: 10, price: 100, value: 1000, realizedPnl: 0, note: 'open (buy-and-hold)' },
+    ];
+    ledger.accounts = replayAccounts(ledger.trades);
+    ledger.history = [
+      { date: '2026-01-02', equity: { value: 100000, basket: 100000 }, prices: { AAPL: 100, MSFT: 100 } },
+      { date: '2026-01-05', equity: { value: 100100, basket: 99000 }, prices: { AAPL: 110, MSFT: 90 } },
+    ];
+    const card = strategyScorecard(ledger, { AAPL: 110, MSFT: 90 });
+    const value = card.find(s => s.personaId === 'value')!;
+    const basket = card.find(s => s.personaId === 'basket')!;
+    expect(value.totalReturnPct).toBe(0.1);
+    expect(value.winRate).toBe(100);
+    expect(value.avgTradeReturnPct).toBe(10);
+    expect(basket.totalReturnPct).toBe(-0.1);
+    expect(basket.closedTrades).toBe(0);
+    expect(basket.daysInvestedPct).toBe(100);
+    expect(card[0].personaId).toBe('value');
   });
 });

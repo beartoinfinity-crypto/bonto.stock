@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as storage from '@/lib/storage';
-import { calculateSMA, generateHistoricalData, popularStocks, Stock, StockData } from '@/lib/stockData';
+import { generateHistoricalData, popularStocks, Stock, StockData } from '@/lib/stockData';
 import { fetchStockQuote, fetchHistoricalData } from '@/lib/stockApi';
 import { runEngine, DEFAULT_PARAMS } from '@/lib/tacticalEngine';
 import { runTradingAgents } from '@/lib/tradingAgents';
@@ -25,6 +25,7 @@ import {
   PersonaId,
   SymbolSignal,
   STARTING_CASH,
+  PERSONA_IDS,
   appendHistory,
   createLedger,
   holdSignal,
@@ -37,6 +38,14 @@ import {
   momentumDecision,
   tacticalDecision,
   agentDecision,
+  basketDecision,
+  basketSymbols,
+  breakoutDecision,
+  computeBarIndicators,
+  lowVolDecision,
+  meanReversionDecision,
+  trendDecision,
+  BarIndicators,
 } from '@/lib/tradeSimulator';
 import { pullLedger, pullFreshCloudPrices } from '@/lib/supabaseDb';
 import { replayAccounts } from '@/lib/ledgerMerge';
@@ -105,22 +114,6 @@ async function priceFor(symbol: string): Promise<number> {
     if (last > 0) return last;
   }
   return 0;
-}
-
-async function trendUpFor(symbol: string): Promise<boolean> {
-  try {
-    const h = await fetchHistoricalData(symbol);
-    const bars: StockData[] = Array.isArray(h?.data) && h.data.length > 0
-      ? h.data
-      : (await storedHistoryFor(symbol)) ?? generateHistoricalData(100);
-    const sma20 = calculateSMA(bars, 20);
-    const last = sma20[sma20.length - 1];
-    const price = bars[bars.length - 1]?.close;
-    if (last == null || !price) return false;
-    return price > last;
-  } catch {
-    return false;
-  }
 }
 
 async function stockFor(symbol: string, price: number): Promise<Stock> {
@@ -261,6 +254,7 @@ export async function simulateDay(ledger: LedgerStore, date = todayStr()): Promi
   }
   const rankedList = [...symbols.values()].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   const heavySymbols = rankedList.slice(0, HEAVY_TOPN).map(r => r.symbol.toUpperCase());
+  const basketSet = new Set(basketSymbols([...allSymbols]));
 
   // Fetch day prices for the whole universe once (shared across personas).
   const prices: Record<string, number> = {};
@@ -269,6 +263,15 @@ export async function simulateDay(ledger: LedgerStore, date = todayStr()): Promi
     if (row && row.price > 0) prices[sym] = row.price;
     else prices[sym] = await priceFor(sym);
   }
+  const histCache = new Map<string, StockData[]>();
+  const indicatorsFor = async (sym: string): Promise<BarIndicators> => {
+    const key = sym.toUpperCase();
+    if (!histCache.has(key)) {
+      const stock = await stockFor(key, prices[key] ?? symbols.get(key)?.price ?? 0);
+      histCache.set(key, await historyFor(stock));
+    }
+    return computeBarIndicators(histCache.get(key)!);
+  };
 
   const watch = (sym: string): SymbolSignal => {
     const row = symbols.get(sym);
@@ -306,7 +309,7 @@ export async function simulateDay(ledger: LedgerStore, date = todayStr()): Promi
         if (!isHeavy) { dayWatch.push(holdSignal(sym, price, row.changePercent)); continue; }
       }
 
-      const sig = await decisionFor(p, sym, row, price);
+      const sig = await decisionFor(p, sym, row, price, basketSet.has(sym.toUpperCase()), () => indicatorsFor(sym));
       dayWatch.push(sig);
       if (sig.action === 'BUY') buySignals.push(sig);
     }
@@ -342,6 +345,8 @@ async function decisionFor(
   sym: string,
   row: MatrixRow,
   price: number,
+  isBasket: boolean,
+  indicatorsFor: () => Promise<BarIndicators>,
 ): Promise<SymbolSignal> {
   const changePercent = row.changePercent ?? 0;
   switch (persona) {
@@ -354,9 +359,20 @@ async function decisionFor(
     case 'contrarian':
       return contrarianDecision({ symbol: row.symbol, price, changePercent, score: row.score, buyCount: row.buyCount, sellCount: row.analyses.filter(a => a.verdict === 'SELL' || a.verdict === 'AVOID').length });
     case 'momentum': {
-      const trendUp = await trendUpFor(sym);
+      const ind = await indicatorsFor();
+      const trendUp = ind.sma20 != null && price > ind.sma20;
       return momentumDecision({ symbol: row.symbol, price, changePercent, score: row.score, buyCount: row.buyCount, sellCount: row.analyses.filter(a => a.verdict === 'SELL' || a.verdict === 'AVOID').length }, trendUp);
     }
+    case 'trend':
+      return trendDecision(row.symbol, price, await indicatorsFor());
+    case 'meanrev':
+      return meanReversionDecision(row.symbol, price, await indicatorsFor());
+    case 'breakout':
+      return breakoutDecision(row.symbol, price, await indicatorsFor());
+    case 'lowvol':
+      return lowVolDecision(row.symbol, price, await indicatorsFor());
+    case 'basket':
+      return isBasket ? basketDecision(row.symbol, price) : holdSignal(row.symbol, price, changePercent);
     case 'tactical': {
       const stock = await stockFor(sym, price);
       const hist = await historyFor(stock);
@@ -381,8 +397,6 @@ async function decisionFor(
     }
   }
 }
-
-const PERSONA_IDS: PersonaId[] = ['value', 'wealth', 'inverted', 'contrarian', 'momentum', 'tactical', 'agent'];
 
 export function useTradeLedger() {
   const [ledger, setLedger] = useState<LedgerStore>(() => loadLedger());

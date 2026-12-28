@@ -20,46 +20,8 @@
  * (tradeSimulator.ts has no imports, so there is no cycle).
  */
 
-import {
-  LedgerStore, Trade, PersonaId, PersonAccount, Position, PERSONAS,
-  STARTING_CASH, STOP_LOSS, TAKE_PROFIT,
-} from './tradeSimulator';
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
-/** Replay a chronological fill list into per-persona accounts. */
-export function replayAccounts(trades: Trade[], initialCash = STARTING_CASH): Record<PersonaId, PersonAccount> {
-  const accounts = {} as Record<PersonaId, PersonAccount>;
-  for (const p of PERSONAS) {
-    accounts[p.id] = { personaId: p.id, cash: initialCash, positions: [], lastRunDate: null };
-  }
-
-  const sorted = [...trades].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  for (const t of sorted) {
-    const acct = accounts[t.personaId];
-    if (!acct) continue;
-    acct.lastRunDate = t.date;
-    const pos = acct.positions.find(x => x.symbol.toUpperCase() === t.symbol.toUpperCase());
-    if (t.action === 'BUY') {
-      if (pos) continue; // no doubling up — mirrors runDayForPerson
-      acct.cash = round2(acct.cash - t.value);
-      acct.positions.push({
-        symbol: t.symbol,
-        qty: t.qty,
-        avgCost: t.price,
-        stop: round2(t.price * (1 + STOP_LOSS)),
-        target: round2(t.price * (1 + TAKE_PROFIT)),
-      });
-    } else {
-      // SELL — remove the (fully-fledged) position
-      acct.cash = round2(acct.cash + t.value);
-      if (pos) acct.positions = acct.positions.filter(x => x !== pos);
-    }
-  }
-  return accounts;
-}
+import { LedgerStore, Trade, STARTING_CASH, replayAccounts } from './tradeSimulator';
+export { replayAccounts } from './tradeSimulator';
 
 /**
  * Heal legacy same-day BUY+SELL conflicts left by pre-write-protection re-runs.

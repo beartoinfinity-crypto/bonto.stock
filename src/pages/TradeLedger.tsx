@@ -1,17 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Progress } from '@/components/ui/progress';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Header } from '@/components/Header';
 import { useTradeLedger } from '@/hooks/useTradeLedger';
 import {
-  PERSONAS, STARTING_CASH, accountEquity, positionValue, personaPnl, dailyPnlSeries,
-  PersonaId, Trade, Position, LedgerHistoryEntry,
+  PERSONAS, STARTING_CASH, positionValue,
+  PersonaId, Trade, Position,
 } from '@/lib/tradeSimulator';
 import { fetchStockQuote } from '@/lib/stockApi';
 import { pullFreshCloudPrices } from '@/lib/supabaseDb';
@@ -20,17 +19,25 @@ import {
   ViewFilters,
   distinctDates,
   filterDecisions,
+  filterRoundTrips,
   filterTrades,
   flatDecisions,
+  roundTrips,
   sortDecisions,
+  sortRoundTrips,
   sortTrades,
+  strategyScorecard,
+  TradeRoundTrip,
 } from '@/lib/ledgerView';
 import {
-  RotateCcw, RefreshCw, TrendingUp, TrendingDown, Minus, Users, History, Briefcase, ListChecks, CloudDownload, LineChart, Radio, CheckCircle2, Clock,
+  RotateCcw, RefreshCw, Users, History, Briefcase, ListChecks, CloudDownload, LineChart, Radio, CheckCircle2, Clock, Trophy,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const LEADER_ICON = { value: '🦁', wealth: '💎', inverted: '🪞', contrarian: '🐻', momentum: '⚡', tactical: '🎯', agent: '🤖' };
+const LEADER_ICON: Record<PersonaId, string> = {
+  value: '🦁', wealth: '💎', inverted: '🪞', contrarian: '🐻', momentum: '⚡', tactical: '🎯', agent: '🤖',
+  trend: '📈', meanrev: '🔁', breakout: '🚀', lowvol: '🛡️', basket: '🧺',
+};
 
 function nl(n: number): string {
   const sign = n < 0 ? '-' : '';
@@ -42,8 +49,34 @@ function pct(v: number): string {
   return `${s}${v.toFixed(2)}%`;
 }
 
+function retPct(v: number | null): string {
+  return v == null ? '—' : pct(v);
+}
+
+function color(n: number): string {
+  return n > 0 ? 'text-emerald-500' : n < 0 ? 'text-red-500' : 'text-muted-foreground';
+}
+
 function actionColor(a: string): string {
   return a === 'BUY' ? 'text-emerald-500' : a === 'SELL' ? 'text-red-500' : 'text-muted-foreground';
+}
+
+function exitBadge(reason: string | null): React.ReactNode {
+  if (!reason) return <Badge variant="outline" className="text-blue-400 border-blue-400/40 text-[10px]">Open</Badge>;
+  const label = reason === 'stop-loss hit' ? 'Stop loss'
+    : reason === 'take-profit hit' ? 'Take profit'
+      : reason === 'signal flipped to sell' ? 'Signal flip'
+        : reason;
+  const cls = reason === 'stop-loss hit' ? 'text-red-500 border-red-500/40'
+    : reason === 'take-profit hit' ? 'text-emerald-500 border-emerald-500/40'
+      : 'text-muted-foreground';
+  return <Badge variant="outline" className={`${cls} text-[10px] font-normal whitespace-nowrap`}>{label}</Badge>;
+}
+
+function fillNote(note: string): string {
+  if (note === 'open') return 'Open';
+  if (note === 'open (buy-and-hold)') return 'Buy & hold entry';
+  return note.replace(/^exit \(([^)]*)\)$/, 'Exit: $1');
 }
 
 interface ViewFilterOption { value: string; label: string }
@@ -59,6 +92,12 @@ const TRADE_ACTIONS: ViewFilterOption[] = [
   { value: 'all', label: 'All actions' },
   { value: 'BUY', label: 'BUY' },
   { value: 'SELL', label: 'SELL' },
+];
+
+const ROUNDTRIP_ACTIONS: ViewFilterOption[] = [
+  { value: 'all', label: 'All trades' },
+  { value: 'CLOSED', label: 'Closed' },
+  { value: 'OPEN', label: 'Open' },
 ];
 
 const DECISION_SORTS: ViewFilterOption[] = [
@@ -77,9 +116,18 @@ const TRADE_SORTS: ViewFilterOption[] = [
   { value: 'pnl', label: 'Realized P/L' },
 ];
 
+const ROUNDTRIP_SORTS: ViewFilterOption[] = [
+  { value: 'date-desc', label: 'Newest exit' },
+  { value: 'entry-asc', label: 'Oldest entry' },
+  { value: 'symbol', label: 'Symbol' },
+  { value: 'pnl', label: 'Realized P/L' },
+  { value: 'return', label: 'Return %' },
+  { value: 'holding', label: 'Holding days' },
+];
+
 const PERSON_OPTIONS: ViewFilterOption[] = [
-  { value: 'all', label: 'All persons' },
-  ...PERSONAS.map(p => ({ value: p.id, label: p.name })),
+  { value: 'all', label: 'All traders' },
+  ...PERSONAS.map(p => ({ value: p.id, label: `${LEADER_ICON[p.id]} ${p.name}` })),
 ];
 
 function FilterBar({ f, onChange, actions, sorts, dates, searchPlaceholder }: {
@@ -171,14 +219,58 @@ function Pager({ page, total, pageSize, onPage }: {
   );
 }
 
+function RoundTripTable({ rows }: { rows: TradeRoundTrip[] }) {
+  if (rows.length === 0) return <p className="text-sm text-muted-foreground py-4">No trades match the filters.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Entry</TableHead>
+            <TableHead>Exit</TableHead>
+            <TableHead>Trader</TableHead>
+            <TableHead>Symbol</TableHead>
+            <TableHead className="text-right">Qty</TableHead>
+            <TableHead className="text-right">Entry $</TableHead>
+            <TableHead className="text-right">Exit $</TableHead>
+            <TableHead className="text-right">Days</TableHead>
+            <TableHead className="text-right">Realized P/L</TableHead>
+            <TableHead className="text-right">Return</TableHead>
+            <TableHead>Exit reason</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map(r => (
+            <TableRow key={r.id}>
+              <TableCell className="font-mono text-xs whitespace-nowrap">{r.entryDate ?? '—'}</TableCell>
+              <TableCell className="font-mono text-xs whitespace-nowrap">{r.exitDate ?? 'Open'}</TableCell>
+              <TableCell className="text-xs whitespace-nowrap">{LEADER_ICON[r.personaId]} {PERSONAS.find(x => x.id === r.personaId)?.name ?? r.personaId}</TableCell>
+              <TableCell className="font-mono font-medium">{r.symbol}</TableCell>
+              <TableCell className="text-right font-mono">{r.qty}</TableCell>
+              <TableCell className="text-right font-mono text-xs">{r.entryPrice != null ? nl(r.entryPrice) : '—'}</TableCell>
+              <TableCell className="text-right font-mono text-xs">{r.exitPrice != null ? nl(r.exitPrice) : '—'}</TableCell>
+              <TableCell className="text-right font-mono text-xs">{r.holdingDays ?? '—'}</TableCell>
+              <TableCell className={`text-right font-mono text-xs ${r.status === 'OPEN' ? 'text-muted-foreground' : color(r.realizedPnl)}`}>
+                {r.status === 'OPEN' ? '—' : nl(r.realizedPnl)}
+              </TableCell>
+              <TableCell className={`text-right font-mono text-xs ${r.returnPct == null ? 'text-muted-foreground' : color(r.returnPct)}`}>
+                {retPct(r.returnPct)}
+              </TableCell>
+              <TableCell>{exitBadge(r.exitReason)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
 export default function TradeLedger() {
   const { ledger, syncFromCloud, rerunOnServer, running } = useTradeLedger();
   const [active, setActive] = useState<PersonaId>('value');
 
   // Run-status probe: distinguishes the three viewer states at a glance —
-  //   caught up (no fills this session) / caught up (N fills) / behind
-  //   (latest synced session not yet simulated — the cron hasn't run or
-  //   failed). Read-only; never triggers a run.
+  //   caught up (no fills this session) / caught up (N fills) / behind.
   const [runStatus, setRunStatus] = useState<{
     latestSession: string | null;
     lastRunDate: string | null;
@@ -196,8 +288,7 @@ export default function TradeLedger() {
   }, [ledger?.lastRunDate, running]);
 
   // Live re-marking: fetch fresh quotes for every open-position symbol so the
-  // leaderboard/positions show current prices, not the last simulated day's
-  // snapshot. Falls back to the snapshot when live fetch fails (offline/asleep).
+  // scorecard/positions show current prices, not the last simulated day's snapshot.
   const openSymbols = useMemo(() => {
     const s = new Set<string>();
     for (const acct of Object.values(ledger?.accounts ?? {})) {
@@ -226,9 +317,6 @@ export default function TradeLedger() {
             if (q?.data?.price && q.data.price > 0 && q.isRealData) out[sym] = q.data.price;
           } catch { /* keep snapshot */ }
         }));
-        // Cloud quote board (nightly-synced official closes) fills any symbol
-        // the live providers couldn't serve — still real market data, unlike
-        // the curated fallback.
         const missing = openSymbols.filter(s => !out[s]);
         if (missing.length) {
           try {
@@ -245,9 +333,6 @@ export default function TradeLedger() {
       }
     };
     marks();
-    // Keep re-marking while the tab is visible: a one-shot fetch that fails
-    // (cold start / provider hiccup) must not freeze positions at the last
-    // snapshot for the whole session.
     const interval = setInterval(() => {
       if (!document.hidden && !cancelled) marks();
     }, 60000);
@@ -278,47 +363,47 @@ export default function TradeLedger() {
   };
 
   const prices = ledger?.prices ?? {};
-  // Live/snapshot blend: live quotes win for held symbols; the snapshot fills the rest.
-  const markPrices = useMemo(() => {
-    if (!livePrices) return prices;
-    return { ...prices, ...livePrices };
-  }, [prices, livePrices]);
+  const markPrices = useMemo(() => (livePrices ? { ...prices, ...livePrices } : prices), [prices, livePrices]);
   const isLive = livePrices != null && openSymbols.some(s => livePrices[s] != null);
 
-  const leaderboard = PERSONAS.map(p => {
-    const acct = ledger?.accounts[p.id];
-    const cash = acct?.cash ?? 0;
-    const marketValue = acct ? positionValue(acct, markPrices) : 0;
-    const equity = acct ? accountEquity(acct, markPrices) : STARTING_CASH;
-    const pnl = acct ? personaPnl(acct, markPrices) : 0;
-    return { ...p, cash, marketValue, equity, pnl, positions: acct?.positions.length ?? 0 };
-  }).sort((a, b) => b.pnl - a.pnl);
-
-  const maxPnl = Math.max(...leaderboard.map(l => l.pnl), 1);
+  const scorecard = useMemo(
+    () => ledger ? strategyScorecard(ledger, markPrices) : [],
+    [ledger, markPrices]
+  );
+  const activeStats = scorecard.find(s => s.personaId === active);
+  const activeTrader = PERSONAS.find(p => p.id === active)!;
 
   const rawTrades: Trade[] = ledger?.trades ?? [];
-  const allTrades: Trade[] = [...rawTrades].reverse();
+  const allTrips = useMemo(() => roundTrips(rawTrades), [rawTrades]);
+  const activeTrips = allTrips.filter(r => r.personaId === active).sort(
+    (a, b) => (b.exitDate ?? b.entryDate ?? '').localeCompare(a.exitDate ?? a.entryDate ?? '') || a.symbol.localeCompare(b.symbol)
+  );
   const activeAcct = ledger?.accounts[active];
 
-  // Accumulated view data + filter/sort state.
   const decisionRows = flatDecisions(ledger?.decisions ?? []);
   const decisionDates = distinctDates(decisionRows);
   const tradeDates = distinctDates(rawTrades);
+  const tripDates = distinctDates(allTrips.flatMap(r => [r.entryDate, r.exitDate].filter((d): d is string => !!d)));
 
   const [decFilters, setDecFilters] = useState<ViewFilters>({ ...DEFAULT_VIEW_FILTERS });
   const [txFilters, setTxFilters] = useState<ViewFilters>({ ...DEFAULT_VIEW_FILTERS });
+  const [rtFilters, setRtFilters] = useState<ViewFilters>({ ...DEFAULT_VIEW_FILTERS });
+  const [txMode, setTxMode] = useState<'round-trips' | 'fills'>('round-trips');
   const [decPage, setDecPage] = useState(1);
   const [txPage, setTxPage] = useState(1);
   const PAGE_SIZE = 100;
 
   const patchDec = (patch: Partial<ViewFilters>) => { setDecFilters(prev => ({ ...prev, ...patch })); setDecPage(1); };
   const patchTx = (patch: Partial<ViewFilters>) => { setTxFilters(prev => ({ ...prev, ...patch })); setTxPage(1); };
+  const patchRt = (patch: Partial<ViewFilters>) => { setRtFilters(prev => ({ ...prev, ...patch })); setTxPage(1); };
 
   const filteredDecisions = sortDecisions(filterDecisions(decisionRows, decFilters), decFilters.sort);
   const filteredTrades = sortTrades(filterTrades(rawTrades, txFilters), txFilters.sort);
+  const filteredTrips = sortRoundTrips(filterRoundTrips(allTrips, rtFilters), rtFilters.sort);
 
   const pageDecisions = filteredDecisions.slice((decPage - 1) * PAGE_SIZE, decPage * PAGE_SIZE);
   const pageTrades = filteredTrades.slice((txPage - 1) * PAGE_SIZE, txPage * PAGE_SIZE);
+  const pageTrips = filteredTrips.slice((txPage - 1) * PAGE_SIZE, txPage * PAGE_SIZE);
 
   const decBuys = filteredDecisions.filter(d => d.action === 'BUY').length;
   const decSells = filteredDecisions.filter(d => d.action === 'SELL').length;
@@ -329,6 +414,13 @@ export default function TradeLedger() {
   const buyNotional = txBuys.reduce((s, t) => s + t.value, 0);
   const sellNotional = txSells.reduce((s, t) => s + t.value, 0);
   const realizedPnl = filteredTrades.reduce((s, t) => s + t.realizedPnl, 0);
+
+  const closedTrips = filteredTrips.filter(r => r.status === 'CLOSED');
+  const tripWins = closedTrips.filter(r => r.realizedPnl > 0).length;
+  const tripHoldDays = closedTrips.filter(r => r.holdingDays != null);
+  const avgHold = tripHoldDays.length
+    ? tripHoldDays.reduce((s, r) => s + (r.holdingDays ?? 0), 0) / tripHoldDays.length
+    : 0;
 
   return (
     <div className="min-h-screen bg-background">
@@ -355,8 +447,8 @@ export default function TradeLedger() {
               )}
             </h1>
             <p className="text-muted-foreground text-sm">
-              {PERSONAS.length} personas trade the shared S&amp;P 500 / NASDAQ-100 universe daily; every transaction is recorded.
-              <span> Daily simulation runs on a schedule — configure it in Settings.</span>
+              {PERSONAS.length} rule-based traders on the shared index universe, each starting from ${STARTING_CASH.toLocaleString()}.
+              Compare their track records, then audit every trade. Runs on a schedule — configure it in Settings.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -373,100 +465,134 @@ export default function TradeLedger() {
           </div>
         </div>
 
-        {/* Leaderboard */}
+        {/* Strategy scorecard — select a row to inspect its positions & history */}
         <Card>
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
-              Leaderboard
+              <Trophy className="h-4 w-4" /> Strategy Scorecard
               {liveLoading ? (
                 <Badge variant="outline" className="text-muted-foreground"><RefreshCw className="h-3 w-3 mr-1 animate-spin" />marking live…</Badge>
               ) : isLive ? (
-                <Badge variant="outline" className="text-emerald-500 border-emerald-500/40"><Radio className="h-3 w-3 mr-1" />live</Badge>
+                <Badge variant="outline" className="text-emerald-500 border-emerald-500/40"><Radio className="h-3 w-3 mr-1" />live marks</Badge>
               ) : null}
             </CardTitle>
             <CardDescription>
-              Mark-to-market equity vs ${STARTING_CASH.toLocaleString()} starting cash{isLive ? ' — re-marked at current live prices' : ' — as of the last simulated day'}.
+              Ranked by total return from ${STARTING_CASH.toLocaleString()} starting cash{isLive ? ' (live-marked)' : ' (last simulated close)'}.
+              Win rate &amp; avg trade are realized closed round trips; max drawdown is from the daily equity curve.
+              Click a trader to drill into its equity curve and positions.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            {leaderboard.map((l, i) => (
-              <button key={l.id} onClick={() => setActive(l.id)} className="block w-full text-left">
-                <div className={`rounded-lg border p-3 transition-colors ${active === l.id ? 'border-primary bg-accent/40' : 'border-border hover:bg-accent/20'}`}>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-lg">{LEADER_ICON[l.id]}</span>
-                      <div>
-                        <div className="font-semibold flex items-center gap-2">
-                          <span>{i + 1}. {l.name}</span>
-                          <Badge variant="outline" className="text-muted-foreground">{l.engine}</Badge>
-                        </div>
-                        <div className="text-xs text-muted-foreground">{l.description}</div>
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-mono text-sm">{nl(l.equity)}</div>
-                      <div className={`font-mono text-xs ${l.pnl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                        {l.pnl >= 0 ? '+' : ''}{nl(l.pnl)} ({pct(l.pnl / STARTING_CASH * 100)})
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>Cash {nl(l.cash)}</span>
-                    <span className="text-border">·</span>
-                    <span>Positions {nl(l.marketValue)}</span>
-                    <span className="text-border hidden sm:inline">·</span>
-                    <span className="hidden sm:inline">{l.positions} open</span>
-                    <div className="flex-1 h-1.5 rounded-full bg-muted overflow-hidden ml-2">
-                      <div
-                        className={`h-full rounded-full ${l.pnl >= 0 ? 'bg-emerald-500' : 'bg-red-500'}`}
-                        style={{ width: `${Math.max(2, (Math.abs(l.pnl) / maxPnl) * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </button>
-            ))}
+          <CardContent>
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>#</TableHead>
+                    <TableHead>Trader / strategy</TableHead>
+                    <TableHead className="text-right">Equity</TableHead>
+                    <TableHead className="text-right">Return</TableHead>
+                    <TableHead className="text-right">Win rate</TableHead>
+                    <TableHead className="text-right">Avg trade</TableHead>
+                    <TableHead className="text-right">Max DD</TableHead>
+                    <TableHead className="text-right">Fills</TableHead>
+                    <TableHead className="text-right">Days in market</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {scorecard.map((s, i) => {
+                    const p = PERSONAS.find(x => x.id === s.personaId)!;
+                    return (
+                      <TableRow
+                        key={s.personaId}
+                        onClick={() => setActive(s.personaId)}
+                        className={`cursor-pointer ${active === s.personaId ? 'bg-accent/40' : 'hover:bg-accent/20'}`}
+                      >
+                        <TableCell className="font-mono text-xs text-muted-foreground">{i + 1}</TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <span className="text-base">{LEADER_ICON[p.id]}</span>
+                            <div>
+                              <div className="font-semibold text-sm flex items-center gap-2">
+                                {p.name}
+                                <Badge variant="outline" className="text-[10px] font-normal">{p.engine}</Badge>
+                                {i === 0 && <Badge className="text-[10px] bg-emerald-600 text-white">Best so far</Badge>}
+                              </div>
+                              <div className="text-xs text-muted-foreground">{p.description}</div>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs whitespace-nowrap">{nl(s.equity)}</TableCell>
+                        <TableCell className={`text-right font-mono text-xs font-semibold whitespace-nowrap ${color(s.totalReturnPct)}`}>{pct(s.totalReturnPct)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{s.winRate == null ? '—' : `${s.winRate.toFixed(0)}%`}</TableCell>
+                        <TableCell className={`text-right font-mono text-xs ${s.avgTradeReturnPct == null ? 'text-muted-foreground' : color(s.avgTradeReturnPct)}`}>{retPct(s.avgTradeReturnPct)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs text-red-500/80">{s.maxDrawdownPct.toFixed(1)}%</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{s.fills}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{s.daysInvestedPct}%</TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+            <p className="text-xs text-muted-foreground mt-3">
+              Simulated only: no fees, slippage, taxes or borrow costs. Rule-based signals on daily closes — not forecasts.
+              The equal-weight Index Basket is the buy-and-hold control. Traders added later start from ${STARTING_CASH.toLocaleString()} on their first simulated day.
+            </p>
           </CardContent>
         </Card>
 
-        {/* Performance history — one equity snapshot per simulated day */}
+        {/* Performance history for the selected trader + benchmark column */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-lg flex items-center gap-2"><LineChart className="h-4 w-4" /> Performance History</CardTitle>
+            <CardTitle className="text-lg flex items-center gap-2">
+              <LineChart className="h-4 w-4" /> {LEADER_ICON[active]} {activeTrader.name} — Daily Equity
+            </CardTitle>
             <CardDescription>
-              Daily mark-to-market equity per persona, recorded once on each simulated day ({(ledger?.history ?? []).length} day(s) tracked). Daily P/L = day-over-day equity change.
+              Mark-to-market equity at each simulated day&apos;s close. Daily P/L is the day-over-day change;
+              the Index Basket column is the buy-and-hold control for comparison. Click any trader in the scorecard to switch.
             </CardDescription>
           </CardHeader>
           <CardContent>
             {(ledger?.history ?? []).length === 0 ? (
               <p className="text-sm text-muted-foreground py-4">No days recorded yet — history accrues from each simulated day.</p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Date</TableHead>
-                    {PERSONAS.map(p => (
-                      <TableHead key={p.id} className="text-right">{LEADER_ICON[p.id]} {p.name}{p.id === active ? ' ●' : ''}</TableHead>
-                    ))}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {[...(ledger?.history ?? [])].reverse().map((h: LedgerHistoryEntry) => (
-                    <TableRow key={h.date} className={h.date === ledger?.lastRunDate ? 'bg-accent/30' : undefined}>
-                      <TableCell className="font-mono text-xs whitespace-nowrap">{h.date}</TableCell>
-                      {PERSONAS.map(p => {
-                        const eq = h.equity[p.id];
-                        const pnl = eq != null ? eq - STARTING_CASH : null;
-                        return (
-                          <TableCell key={p.id} className={`text-right font-mono text-xs ${pnl == null ? 'text-muted-foreground' : pnl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                            {eq != null ? `${nl(eq)} (${pct(pnl! / STARTING_CASH * 100)})` : '—'}
-                          </TableCell>
-                        );
-                      })}
+              <div className="max-h-[420px] overflow-auto">
+                <Table>
+                  <TableHeader className="sticky top-0 bg-background">
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead className="text-right">{activeTrader.name} equity</TableHead>
+                      <TableHead className="text-right">Daily P/L</TableHead>
+                      <TableHead className="text-right">Cumulative</TableHead>
+                      <TableHead className="text-right">Index Basket</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {[...(ledger?.history ?? [])].reverse().map((h, idx, arr) => {
+                      const eq = h.equity[active];
+                      const prev = idx + 1 < arr.length ? arr[idx + 1].equity[active] : undefined;
+                      const daily = eq != null && prev != null ? eq - prev : (eq != null ? eq - (ledger?.initialCash ?? STARTING_CASH) : null);
+                      const cum = eq != null ? eq - (ledger?.initialCash ?? STARTING_CASH) : null;
+                      const bench = h.equity.basket;
+                      return (
+                        <TableRow key={h.date} className={h.date === ledger?.lastRunDate ? 'bg-accent/30' : undefined}>
+                          <TableCell className="font-mono text-xs whitespace-nowrap">{h.date}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{eq != null ? nl(eq) : '— (not trading yet)'}</TableCell>
+                          <TableCell className={`text-right font-mono text-xs ${daily == null ? 'text-muted-foreground' : color(daily)}`}>
+                            {daily == null ? '—' : nl(daily)}
+                          </TableCell>
+                          <TableCell className={`text-right font-mono text-xs ${cum == null ? 'text-muted-foreground' : color(cum)}`}>
+                            {cum == null ? '—' : pct(cum / (ledger?.initialCash ?? STARTING_CASH) * 100)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs text-muted-foreground">
+                            {bench != null ? nl(bench) : '—'}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
             )}
           </CardContent>
         </Card>
@@ -484,104 +610,106 @@ export default function TradeLedger() {
                 {/* Positions */}
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base flex items-center gap-2"><Briefcase className="h-4 w-4" /> Positions — {p.name}</CardTitle>
-                    <CardDescription>{p.engine} strategy</CardDescription>
+                    <CardTitle className="text-base flex items-center gap-2"><Briefcase className="h-4 w-4" /> Open Positions — {p.name}</CardTitle>
+                    <CardDescription>{p.engine} · {p.description}</CardDescription>
                   </CardHeader>
                   <CardContent>
                     {p.id === active && activeAcct && activeAcct.positions.length === 0 ? (
                       <p className="text-sm text-muted-foreground py-4">No open positions yet.</p>
                     ) : null}
                     {p.id === active && activeAcct && activeAcct.positions.length > 0 ? (
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Symbol</TableHead>
-                            <TableHead className="text-right">Qty</TableHead>
-                            <TableHead className="text-right">Avg Cost</TableHead>
-                            <TableHead className="text-right">Market</TableHead>
-                            <TableHead className="text-right">Stop</TableHead>
-                            <TableHead className="text-right">Target</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {activeAcct.positions.map((pos: Position, idx) => {
-                            const mkt = markPrice(prices, pos.symbol, pos.avgCost);
-                            const pl = (mkt - pos.avgCost) * pos.qty;
-                            const live = livePrices?.[pos.symbol.toUpperCase()];
-                            return (
-                              <TableRow key={idx}>
-                                <TableCell className="font-mono font-medium">{pos.symbol}</TableCell>
-                                <TableCell className="text-right font-mono">{pos.qty}</TableCell>
-                                <TableCell className="text-right font-mono">{nl(pos.avgCost)}</TableCell>
-                                <TableCell className="text-right font-mono">
-                                  {nl(mkt)}{live != null ? <span className="ml-1 text-[10px] text-emerald-500">live</span> : null}
-                                </TableCell>
-                                <TableCell className="text-right font-mono">{pos.stop ? nl(pos.stop) : '—'}</TableCell>
-                                <TableCell className={`text-right font-mono ${pl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>{nl(pl)}</TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
+                      <div className="overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Symbol</TableHead>
+                              <TableHead className="text-right">Qty</TableHead>
+                              <TableHead className="text-right">Avg Cost</TableHead>
+                              <TableHead className="text-right">Market</TableHead>
+                              <TableHead className="text-right">Stop</TableHead>
+                              <TableHead className="text-right">Target</TableHead>
+                              <TableHead className="text-right">Unrealized P/L</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {activeAcct.positions.map((pos: Position, idx) => {
+                              const mkt = markPrice(prices, pos.symbol, pos.avgCost);
+                              const pl = (mkt - pos.avgCost) * pos.qty;
+                              const live = livePrices?.[pos.symbol.toUpperCase()];
+                              return (
+                                <TableRow key={idx}>
+                                  <TableCell className="font-mono font-medium">{pos.symbol}</TableCell>
+                                  <TableCell className="text-right font-mono">{pos.qty}</TableCell>
+                                  <TableCell className="text-right font-mono">{nl(pos.avgCost)}</TableCell>
+                                  <TableCell className="text-right font-mono">
+                                    {nl(mkt)}{live != null ? <span className="ml-1 text-[10px] text-emerald-500">live</span> : null}
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono">{pos.stop ? nl(pos.stop) : '—'}</TableCell>
+                                  <TableCell className="text-right font-mono">{pos.target ? nl(pos.target) : '—'}</TableCell>
+                                  <TableCell className={`text-right font-mono ${color(pl)}`}>{nl(pl)}</TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </div>
                     ) : null}
                   </CardContent>
                 </Card>
 
-                {/* Trades for this person */}
+                {/* Recent round trips for this trader */}
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-base flex items-center gap-2"><History className="h-4 w-4" /> Trades — {p.name}</CardTitle>
-                    {p.id === active ? (
+                    <CardTitle className="text-base flex items-center gap-2"><History className="h-4 w-4" /> Recent Trades — {p.name}</CardTitle>
+                    {p.id === active && (
                       <CardDescription>
-                        {(() => {
-                          const series = dailyPnlSeries(ledger?.history ?? [], p.id, ledger?.initialCash ?? STARTING_CASH);
-                          const total = series.reduce((s, d) => s + d.pnl, 0);
-                          const best = series.reduce((b, d) => (d.pnl > b.pnl ? d : b), { date: '—', pnl: 0 });
-                          const worst = series.reduce((w, d) => (d.pnl < w.pnl ? d : w), { date: '—', pnl: 0 });
-                          return (
-                            <span>
-                              Daily P/L {total >= 0 ? '+' : ''}{nl(total)} across {series.length} day(s)
-                              {series.length > 0 && (
-                                <> · best <span className="text-emerald-500">{nl(best.pnl)} ({best.date})</span>
-                                  · worst <span className="text-red-500">{nl(worst.pnl)} ({worst.date})</span></>
-                              )}
-                            </span>
-                          );
-                        })()}
+                        {activeStats ? (
+                          <>
+                            {nl(activeStats.equity)} equity ({pct(activeStats.totalReturnPct)}) · {activeStats.closedTrades} closed trades ·
+                            win rate {activeStats.winRate == null ? '—' : `${activeStats.winRate.toFixed(0)}%`} ·
+                            max DD {activeStats.maxDrawdownPct.toFixed(1)}%
+                          </>
+                        ) : null}
                       </CardDescription>
-                    ) : null}
+                    )}
                   </CardHeader>
                   <CardContent>
-                    {p.id === active && allTrades.filter(t => t.personaId === active).length === 0 ? (
+                    {p.id === active && activeTrips.length === 0 ? (
                       <p className="text-sm text-muted-foreground py-4">No trades recorded yet.</p>
                     ) : null}
-                    {p.id === active ? (
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Date</TableHead>
-                            <TableHead>Symbol</TableHead>
-                            <TableHead>Side</TableHead>
-                            <TableHead className="text-right">Qty</TableHead>
-                            <TableHead className="text-right">Price</TableHead>
-                            <TableHead className="text-right">P/L</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {allTrades.filter(t => t.personaId === active).slice(0, 30).map(t => (
-                            <TableRow key={t.id}>
-                              <TableCell className="font-mono text-xs">{t.date}</TableCell>
-                              <TableCell className="font-mono">{t.symbol}</TableCell>
-                              <TableCell className={actionColor(t.action)}>{t.action}</TableCell>
-                              <TableCell className="text-right font-mono">{t.qty}</TableCell>
-                              <TableCell className="text-right font-mono">{nl(t.price)}</TableCell>
-                              <TableCell className={`text-right font-mono ${t.realizedPnl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                                {t.action === 'SELL' ? nl(t.realizedPnl) : '—'}
-                              </TableCell>
+                    {p.id === active && activeTrips.length > 0 ? (
+                      <div className="overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Entry</TableHead>
+                              <TableHead>Exit</TableHead>
+                              <TableHead>Symbol</TableHead>
+                              <TableHead className="text-right">Entry $</TableHead>
+                              <TableHead className="text-right">Exit $</TableHead>
+                              <TableHead className="text-right">Days</TableHead>
+                              <TableHead className="text-right">P/L</TableHead>
+                              <TableHead>Reason</TableHead>
                             </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
+                          </TableHeader>
+                          <TableBody>
+                            {activeTrips.slice(0, 20).map(r => (
+                              <TableRow key={r.id}>
+                                <TableCell className="font-mono text-xs whitespace-nowrap">{r.entryDate ?? '—'}</TableCell>
+                                <TableCell className="font-mono text-xs whitespace-nowrap">{r.exitDate ?? 'Open'}</TableCell>
+                                <TableCell className="font-mono">{r.symbol}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{r.entryPrice != null ? nl(r.entryPrice) : '—'}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{r.exitPrice != null ? nl(r.exitPrice) : '—'}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{r.holdingDays ?? '—'}</TableCell>
+                                <TableCell className={`text-right font-mono text-xs ${r.status === 'OPEN' ? 'text-muted-foreground' : color(r.realizedPnl)}`}>
+                                  {r.status === 'OPEN' ? '—' : nl(r.realizedPnl)}
+                                </TableCell>
+                                <TableCell>{exitBadge(r.exitReason)}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
                     ) : null}
                   </CardContent>
                 </Card>
@@ -595,7 +723,7 @@ export default function TradeLedger() {
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><ListChecks className="h-4 w-4" /> Decisions</CardTitle>
             <CardDescription>
-              {decisionRows.length.toLocaleString()} signals logged across {decisionDates.length} day(s) and {PERSONAS.length} personas, all within the S&amp;P 500 / NASDAQ-100 universe — every symbol each day, including HOLDs. Filter by person, action, symbol, date or reason to verify any day.
+              {decisionRows.length.toLocaleString()} signals logged across {decisionDates.length} day(s) and {PERSONAS.length} traders, all within the tracked index universe — every symbol each day, including HOLDs. Filter by trader, action, symbol, date or reason to verify any day.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -617,108 +745,164 @@ export default function TradeLedger() {
               <p className="text-sm text-muted-foreground py-4">No decisions match the filters — clear filters or wait for the next scheduled run.</p>
             ) : (
               <>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Person</TableHead>
-                      <TableHead>Symbol</TableHead>
-                      <TableHead>Action</TableHead>
-                      <TableHead className="text-right">Price</TableHead>
-                      <TableHead className="text-right">Buy</TableHead>
-                      <TableHead className="text-right">Sell</TableHead>
-                      <TableHead className="text-right">Strength</TableHead>
-                      <TableHead className="text-right">Stop</TableHead>
-                      <TableHead className="text-right">Target</TableHead>
-                      <TableHead>Reason</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pageDecisions.map((d, idx) => (
-                      <TableRow key={`${d.date}_${d.personaId}_${d.symbol}_${idx}`}>
-                        <TableCell className="font-mono text-xs whitespace-nowrap">{d.date}</TableCell>
-                        <TableCell className="text-sm whitespace-nowrap">{PERSONAS.find(x => x.id === d.personaId)?.name ?? d.personaId}</TableCell>
-                        <TableCell className="font-mono">{d.symbol}</TableCell>
-                        <TableCell className={actionColor(d.action)}>{d.action}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{d.price ? nl(d.price) : '—'}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{d.buyCount ?? '—'}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{d.sellCount ?? '—'}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{d.strength ? d.strength.toFixed(0) : '—'}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{d.stopLoss ? nl(d.stopLoss) : '—'}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{d.takeProfit ? nl(d.takeProfit) : '—'}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{d.reason}</TableCell>
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Trader</TableHead>
+                        <TableHead>Symbol</TableHead>
+                        <TableHead>Action</TableHead>
+                        <TableHead className="text-right">Price</TableHead>
+                        <TableHead className="text-right">Buy</TableHead>
+                        <TableHead className="text-right">Sell</TableHead>
+                        <TableHead className="text-right">Strength</TableHead>
+                        <TableHead className="text-right">Stop</TableHead>
+                        <TableHead className="text-right">Target</TableHead>
+                        <TableHead>Reason</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {pageDecisions.map((d, idx) => (
+                        <TableRow key={`${d.date}_${d.personaId}_${d.symbol}_${idx}`}>
+                          <TableCell className="font-mono text-xs whitespace-nowrap">{d.date}</TableCell>
+                          <TableCell className="text-sm whitespace-nowrap">{LEADER_ICON[d.personaId]} {PERSONAS.find(x => x.id === d.personaId)?.name ?? d.personaId}</TableCell>
+                          <TableCell className="font-mono">{d.symbol}</TableCell>
+                          <TableCell className={actionColor(d.action)}>{d.action}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{d.price ? nl(d.price) : '—'}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{d.buyCount ?? '—'}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{d.sellCount ?? '—'}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{d.strength ? d.strength.toFixed(0) : '—'}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{d.stopLoss ? nl(d.stopLoss) : '—'}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">{d.takeProfit ? nl(d.takeProfit) : '—'}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{d.reason}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
                 <Pager page={decPage} total={filteredDecisions.length} pageSize={PAGE_SIZE} onPage={setDecPage} />
               </>
             )}
           </CardContent>
         </Card>
 
-        {/* All transactions — merged, accumulated, filterable */}
+        {/* Transaction history: readable round trips by default, raw fills on demand */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4" /> All Transactions</CardTitle>
-            <CardDescription>
-              {rawTrades.length.toLocaleString()} fills across {PERSONAS.length} personas accumulating over time. Filter by person, side, symbol or date to audit trading activity.
-            </CardDescription>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4" /> Transaction History</CardTitle>
+                <CardDescription>
+                  {txMode === 'round-trips'
+                    ? `${allTrips.length.toLocaleString()} entries/exit round trips paired FIFO across ${PERSONAS.length} traders — entry price, exit price, holding days and realized return in one row.`
+                    : `${rawTrades.length.toLocaleString()} individual fills across ${PERSONAS.length} traders. Switch to Round trips to see entry→exit context.`}
+                </CardDescription>
+              </div>
+              <div className="inline-flex rounded-md border border-border p-0.5 text-xs">
+                <button
+                  className={`px-3 py-1.5 rounded ${txMode === 'round-trips' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  onClick={() => { setTxMode('round-trips'); setTxPage(1); }}
+                >Round trips</button>
+                <button
+                  className={`px-3 py-1.5 rounded ${txMode === 'fills' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  onClick={() => { setTxMode('fills'); setTxPage(1); }}
+                >Raw fills</button>
+              </div>
+            </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            <FilterBar
-              f={txFilters}
-              onChange={patchTx}
-              actions={TRADE_ACTIONS}
-              sorts={TRADE_SORTS}
-              dates={tradeDates}
-              searchPlaceholder="Note contains…"
-            />
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <Stat label="Fills" value={filteredTrades.length.toLocaleString()} />
-              <Stat label="Buys" value={String(txBuys.length)} className="text-emerald-500" />
-              <Stat label="Sells" value={String(txSells.length)} className="text-red-500" />
-              <Stat label="Buy notional" value={nl(buyNotional)} />
-              <Stat label="Sell notional" value={nl(sellNotional)} />
-              <Stat label="Realized P/L" value={nl(realizedPnl)} className={realizedPnl >= 0 ? 'text-emerald-500' : 'text-red-500'} />
-            </div>
-            {filteredTrades.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">No trades match the filters — clear filters or wait for the next scheduled run.</p>
+            {txMode === 'round-trips' ? (
+              <>
+                <FilterBar
+                  f={rtFilters}
+                  onChange={patchRt}
+                  actions={ROUNDTRIP_ACTIONS}
+                  sorts={ROUNDTRIP_SORTS}
+                  dates={tripDates}
+                  searchPlaceholder="Reason contains…"
+                />
+                <div className="flex flex-wrap items-center gap-4 text-xs">
+                  <Stat label="Trades" value={filteredTrips.length.toLocaleString()} />
+                  <Stat label="Closed" value={String(closedTrips.length)} />
+                  <Stat label="Open" value={String(filteredTrips.length - closedTrips.length)} />
+                  <Stat label="Wins" value={String(tripWins)} className="text-emerald-500" />
+                  <Stat label="Win rate" value={closedTrips.length ? `${(tripWins / closedTrips.length * 100).toFixed(0)}%` : '—'} />
+                  <Stat label="Avg hold" value={`${avgHold.toFixed(0)}d`} />
+                  <Stat
+                    label="Realized P/L"
+                    value={nl(closedTrips.reduce((s, r) => s + r.realizedPnl, 0))}
+                    className={color(closedTrips.reduce((s, r) => s + r.realizedPnl, 0))}
+                  />
+                </div>
+                {filteredTrips.length === 0 ? (
+                  <p className="text-sm text-muted-foreground py-4">No round trips match the filters — clear filters or wait for the next scheduled run.</p>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto"><RoundTripTable rows={pageTrips} /></div>
+                    <Pager page={txPage} total={filteredTrips.length} pageSize={PAGE_SIZE} onPage={setTxPage} />
+                  </>
+                )}
+              </>
             ) : (
               <>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Person</TableHead>
-                      <TableHead>Symbol</TableHead>
-                      <TableHead>Side</TableHead>
-                      <TableHead className="text-right">Qty</TableHead>
-                      <TableHead className="text-right">Price</TableHead>
-                      <TableHead className="text-right">Value</TableHead>
-                      <TableHead className="text-right">Realized P/L</TableHead>
-                      <TableHead>Note</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pageTrades.map(t => (
-                      <TableRow key={t.id}>
-                        <TableCell className="font-mono text-xs whitespace-nowrap">{t.date}</TableCell>
-                        <TableCell className="text-sm whitespace-nowrap">{PERSONAS.find(x => x.id === t.personaId)?.name ?? t.personaId}</TableCell>
-                        <TableCell className="font-mono">{t.symbol}</TableCell>
-                        <TableCell className={actionColor(t.action)}>{t.action}</TableCell>
-                        <TableCell className="text-right font-mono">{t.qty}</TableCell>
-                        <TableCell className="text-right font-mono">{nl(t.price)}</TableCell>
-                        <TableCell className="text-right font-mono">{nl(t.value)}</TableCell>
-                        <TableCell className={`text-right font-mono ${t.realizedPnl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                          {t.action === 'SELL' ? nl(t.realizedPnl) : '—'}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{t.note}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-                <Pager page={txPage} total={filteredTrades.length} pageSize={PAGE_SIZE} onPage={setTxPage} />
+                <FilterBar
+                  f={txFilters}
+                  onChange={patchTx}
+                  actions={TRADE_ACTIONS}
+                  sorts={TRADE_SORTS}
+                  dates={tradeDates}
+                  searchPlaceholder="Note contains…"
+                />
+                <div className="flex flex-wrap items-center gap-4 text-xs">
+                  <Stat label="Fills" value={filteredTrades.length.toLocaleString()} />
+                  <Stat label="Buys" value={String(txBuys.length)} className="text-emerald-500" />
+                  <Stat label="Sells" value={String(txSells.length)} className="text-red-500" />
+                  <Stat label="Buy notional" value={nl(buyNotional)} />
+                  <Stat label="Sell notional" value={nl(sellNotional)} />
+                  <Stat label="Realized P/L" value={nl(realizedPnl)} className={color(realizedPnl)} />
+                </div>
+                {filteredTrades.length === 0 ? (
+                  <p className="text-sm text-muted-foreground py-4">No trades match the filters — clear filters or wait for the next scheduled run.</p>
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Date</TableHead>
+                            <TableHead>Trader</TableHead>
+                            <TableHead>Symbol</TableHead>
+                            <TableHead>Side</TableHead>
+                            <TableHead className="text-right">Qty</TableHead>
+                            <TableHead className="text-right">Price</TableHead>
+                            <TableHead className="text-right">Value</TableHead>
+                            <TableHead className="text-right">Realized P/L</TableHead>
+                            <TableHead>Note</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {pageTrades.map(t => (
+                            <TableRow key={t.id}>
+                              <TableCell className="font-mono text-xs whitespace-nowrap">{t.date}</TableCell>
+                              <TableCell className="text-sm whitespace-nowrap">{LEADER_ICON[t.personaId]} {PERSONAS.find(x => x.id === t.personaId)?.name ?? t.personaId}</TableCell>
+                              <TableCell className="font-mono">{t.symbol}</TableCell>
+                              <TableCell className={actionColor(t.action)}>{t.action}</TableCell>
+                              <TableCell className="text-right font-mono">{t.qty}</TableCell>
+                              <TableCell className="text-right font-mono">{nl(t.price)}</TableCell>
+                              <TableCell className="text-right font-mono">{nl(t.value)}</TableCell>
+                              <TableCell className={`text-right font-mono ${t.realizedPnl >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
+                                {t.action === 'SELL' ? nl(t.realizedPnl) : '—'}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">{fillNote(t.note)}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                    <Pager page={txPage} total={filteredTrades.length} pageSize={PAGE_SIZE} onPage={setTxPage} />
+                  </>
+                )}
               </>
             )}
           </CardContent>
