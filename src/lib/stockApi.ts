@@ -496,10 +496,31 @@ export async function fetchStockQuote(symbol: string, forceRefresh = false): Pro
     } catch { continue; }
   }
 
-  const mockStock = popularStocks.find(s => s.symbol === symbol) || popularStocks[0];
+  const mockStock = popularStocks.find(s => s.symbol.toUpperCase() === symbol.toUpperCase());
+  if (mockStock) {
+    return {
+      data: mockStock,
+      error: 'Live quote unavailable; showing curated fallback profile (not a live quote).',
+      isRealData: false,
+      fromCache: false,
+    };
+  }
+
   return {
-    data: mockStock,
-    error: 'All providers unavailable',
+    data: {
+      symbol: symbol.toUpperCase(),
+      name: symbol.toUpperCase(),
+      sector: 'Unknown',
+      price: 0,
+      change: 0,
+      changePercent: 0,
+      volume: 0,
+      marketCap: 'N/A',
+      pe: 0,
+      week52High: 0,
+      week52Low: 0,
+    },
+    error: 'All providers unavailable and no curated fallback exists for this symbol.',
     isRealData: false,
     fromCache: false,
   };
@@ -555,10 +576,13 @@ export async function fetchHistoricalData(symbol: string, forceRefresh = false):
     }
   } catch { /* no cache at all */ }
 
-  const mockStock = popularStocks.find(s => s.symbol === symbol) || popularStocks[0];
+  const mockStock = popularStocks.find(s => s.symbol.toUpperCase() === symbol.toUpperCase());
+  const basePrice = mockStock?.price && mockStock.price > 0 ? mockStock.price : 100;
   return {
-    data: generateHistoricalData(mockStock.price),
-    error: 'All providers unavailable',
+    data: generateHistoricalData(basePrice),
+    error: mockStock
+      ? 'Live history unavailable; showing simulated history based on curated fallback price.'
+      : 'All providers unavailable; showing simulated history (not real data).',
     isRealData: false,
     fromCache: false,
   };

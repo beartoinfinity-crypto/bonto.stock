@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/accordion';
 import { Header } from '@/components/Header';
 import { useMasterMatrix, VerdictFilter } from '@/hooks/useMasterMatrix';
+import { useAnalysisSymbol } from '@/lib/analysisSymbol';
 import { UNIVERSES } from '@/lib/masterAnalysis';
 import { cn } from '@/lib/utils';
 
@@ -40,7 +41,8 @@ function signatureHelp(verdict: string): string {
   }
 }
 
-export default function MasterMatrix() {
+export default function MasterMatrix({ embedded = false }: { embedded?: boolean } = {}) {
+  const { symbol: activeSymbol } = useAnalysisSymbol();
   const {
     results, isLoading, progress, totalStocks, lastUpdated, fromCache,
     search, setSearch, sectorFilter, setSectorFilter,
@@ -86,22 +88,24 @@ export default function MasterMatrix() {
   const simCount = results.filter(r => r.isSimulated).length;
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header />
-      <div className="container mx-auto px-4 py-6 max-w-7xl">
+    <div className={embedded ? '' : 'min-h-screen bg-background'}>
+      {!embedded && <Header />}
+      <div className={embedded ? '' : 'container mx-auto px-4 py-6 max-w-7xl'}>
         {/* Title */}
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight flex items-center gap-3">
-              <Grid3X3 className="h-8 w-8 text-primary" />
-              Master Matrix
-            </h1>
-            <p className="text-muted-foreground mt-2">
-              Top {Math.min(totalStocks, 50)} stocks in the selected universe screened by the 12 trading
-              masters. Snapshots you record are saved in <span className="font-medium">this browser</span> — they
-              are not a shared cloud track record.
-            </p>
-          </div>
+        <div className={cn('flex flex-wrap items-end justify-between gap-4', embedded ? 'mb-4' : 'mb-6')}>
+          {!embedded && (
+            <div>
+              <h1 className="text-3xl font-bold tracking-tight flex items-center gap-3">
+                <Grid3X3 className="h-8 w-8 text-primary" />
+                Master Matrix
+              </h1>
+              <p className="text-muted-foreground mt-2">
+                Top {Math.min(totalStocks, 50)} stocks in the selected universe screened by the 12 trading
+                masters. Snapshots you record are saved in <span className="font-medium">this browser</span> — they
+                are not a shared cloud track record.
+              </p>
+            </div>
+          )}
           <div className="flex items-center gap-2">
             {lastUpdated && (
               <span className="text-xs text-muted-foreground hidden sm:inline-flex items-center gap-1">
@@ -397,7 +401,7 @@ export default function MasterMatrix() {
                     const prev = lastSnapshot?.stocks[r.symbol];
                     const acc = accumulated.get(r.symbol);
                     return (
-                      <TableRow key={r.symbol}>
+                      <TableRow key={r.symbol} className={cn(embedded && r.symbol === activeSymbol && 'bg-primary/10')}>
                         <TableCell className="font-mono font-medium">
                           <div className="flex items-center gap-1.5">
                             <Link to={`/masters-matrix/${r.symbol}`} className="hover:text-primary">{r.symbol}</Link>

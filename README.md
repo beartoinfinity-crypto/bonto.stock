@@ -41,11 +41,11 @@ npm start          # serve dist/ via Express
 | `/funds` | 13F Funds | Institutional portfolios from SEC EDGAR — holdings, % of portfolio, quarter-over-quarter deltas |
 | `/macro` | Macro Board | 12 FRED series (rates, labor, prices, credit) with latest, YoY change, and windowed charts |
 | `/smart-money` | Smart Money Screener | Choose a universe (curated 41, S&P 500, NASDAQ-100, or the ~501-symbol union) scored 0–100 from four live signals: SEC Form 4 insider buys, 13F famous-manager holdings, congress trades, short-interest squeeze pressure — sortable columns (score, insider $, 13F, congress, short, price, Δ%) and a clickable top-score card |
-| `/tactical` | Tactical | Per-stock trade planner with regime state machine and position sizing |
-| `/screener` | Screener | Batch-screen all stocks (incl. Sector Heatmap + Asymmetric Value Screener) by signal confidence |
-| `/masters` | Trading Masters | 12 legendary investors analyze any stock |
-| `/trading-agents` | Trading Agents | Rule-based multi-agent analyst report (bull/bear debate, risk committee) |
-| `/masters-matrix` | Master Matrix | Rank S&P 500 / NASDAQ-100 / custom stocks into a top-50 matrix by 12-master verdicts |
+| `/analysis` | Analysis Hub | One shared symbol + verdict-first summary with tabs: Masters (`?tab=masters`), Agent report (`?tab=agents`), Tactical replay (`?tab=tactical`), Universe matrix (`?tab=matrix`); `?symbol=NVDA` selects the ticker. Old URLs `/tactical`, `/masters`, `/trading-agents`, `/masters-matrix` redirect here (preserving query params) |
+| `/screener` | Screener — Focus | Stocks needing attention from pattern, news, or forecast signals (`/screener/focus`) |
+| `/screener/technical` | Screener — Technical | Batch technical pattern screen |
+| `/screener/news` | Screener — News | News-driven signal screen |
+| `/screener/value` | Screener — Value | Asymmetric Value Screener |
 | `/masters-matrix/:symbol` | Stock History | Per-stock daily 12-master history, with past-year backfill |
 | `/ledger` | Simulated Traders | Seven personas trade the shared S&P 500 / NASDAQ-100 universe daily (server-simulated at each session's official close); cloud viewer with run-status badge + Re-run session; accumulated Decisions + All Transactions with filter bar, live stats, pagination |
 | `/api-settings` | API Settings | Third-party provider API-key entry |

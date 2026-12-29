@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { TrendingUp, Search, Globe, Crosshair, Settings, User, Grid3X3, SearchCode, Wallet, Smartphone, FlaskConical, Shield, Fuel, BookOpen, Activity, Landmark, Gauge, Radar } from 'lucide-react';
+import { TrendingUp, Search, Globe, BarChart3, Settings, Wallet, Smartphone, FlaskConical, Shield, Fuel, BookOpen, Activity, Landmark, Gauge, Radar } from 'lucide-react';
 import { AlertPanel } from './AlertPanel';
 import { Alert, AlertConfig } from '@/lib/alertTypes';
 import { Button } from '@/components/ui/button';
@@ -71,35 +71,11 @@ export function Header({
               </Button>
             </Link>
 
-            {/* Tactical Engine Link */}
-            <Link to="/tactical">
+            {/* Unified Analysis Hub (Masters / Agent report / Tactical / Matrix) */}
+            <Link to="/analysis">
               <Button variant="outline" size="sm" className="gap-2">
-                <Crosshair className="h-4 w-4" />
-                <span className="hidden sm:inline">{t('tacticalEngine')}</span>
-              </Button>
-            </Link>
-
-            {/* Trading Masters Link */}
-            <Link to="/masters">
-              <Button variant="outline" size="sm" className="gap-2">
-                <User className="h-4 w-4" />
-                <span className="hidden sm:inline">Masters</span>
-              </Button>
-            </Link>
-
-            {/* Trading Agents Link */}
-            <Link to="/trading-agents">
-              <Button variant="outline" size="sm" className="gap-2">
-                <SearchCode className="h-4 w-4" />
-                <span className="hidden sm:inline">Agents</span>
-              </Button>
-            </Link>
-
-            {/* Master Matrix Link */}
-            <Link to="/masters-matrix">
-              <Button variant="outline" size="sm" className="gap-2">
-                <Grid3X3 className="h-4 w-4" />
-                <span className="hidden sm:inline">Matrix</span>
+                <BarChart3 className="h-4 w-4" />
+                <span className="hidden sm:inline">Analysis</span>
               </Button>
             </Link>
 

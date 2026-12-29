@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft, Activity, Gauge, Crosshair, Scale, LogOut, Layers,
@@ -17,8 +17,10 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { StockSearch } from '@/components/StockSearch';
 import { BackToTop } from '@/components/BackToTop';
 import { useStockData } from '@/hooks/useStockData';
+import type { Stock } from '@/lib/stockData';
 import { DEFAULT_PARAMS, EngineParams, runEngine, MarketState, calculatePositionSize, manageExit, buildIcebergPlan, atr } from '@/lib/tacticalEngine';
 import { useTacticalHistory } from '@/hooks/useTacticalHistory';
+import { useAnalysisSymbol, stockForSymbol } from '@/lib/analysisSymbol';
 import { cn } from '@/lib/utils';
 
 const stateMeta: Record<MarketState, { label: string; cls: string; weapon: string }> = {
@@ -43,11 +45,22 @@ function Metric({ label, value, hint }: { label: string; value: string; hint?: s
   );
 }
 
-const Tactical = () => {
+const Tactical = ({ embedded = false }: { embedded?: boolean } = {}) => {
+  const { symbol, setSymbol } = useAnalysisSymbol();
   const {
     selectedStock, historicalData, isLoading, isInitialLoading,
     isRealData, error, setSelectedStock,
-  } = useStockData();
+  } = useStockData(stockForSymbol(symbol));
+
+  useEffect(() => {
+    if (selectedStock.symbol !== symbol) setSelectedStock(stockForSymbol(symbol));
+  }, [symbol, selectedStock.symbol, setSelectedStock]);
+
+  const selectStock = (stock: Stock) => {
+    setSymbol(stock.symbol);
+    setSelectedStock(stock);
+  };
+
   const [params, setParams] = useState<EngineParams>(DEFAULT_PARAMS);
 
   const set = <K extends keyof EngineParams>(key: K, value: EngineParams[K]) =>
@@ -84,54 +97,58 @@ const Tactical = () => {
   }, [result, historicalData, params]);
 
   return (
-    <div className="min-h-screen bg-background">
-      <header className="sticky top-0 z-50 border-b border-border bg-card/50 backdrop-blur-sm">
-        <div className="container mx-auto flex items-center justify-between gap-4 px-4 py-4">
-          <div className="flex items-center gap-3">
-            <Link to="/">
-              <Button variant="ghost" size="sm" className="gap-2">
-                <ArrowLeft className="h-4 w-4" />
-                <span className="hidden sm:inline">StockPulse</span>
-              </Button>
-            </Link>
+    <div className={embedded ? '' : 'min-h-screen bg-background'}>
+      {!embedded && (
+        <header className="sticky top-0 z-50 border-b border-border bg-card/50 backdrop-blur-sm">
+          <div className="container mx-auto flex items-center justify-between gap-4 px-4 py-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-warning to-warning/50">
-                <Crosshair className="h-5 w-5 text-background" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold tracking-tight">Tactical Engine</h1>
-                <p className="text-xs text-muted-foreground">市場狀態機 · 進場三武器 · 動態停利</p>
+              <Link to="/">
+                <Button variant="ghost" size="sm" className="gap-2">
+                  <ArrowLeft className="h-4 w-4" />
+                  <span className="hidden sm:inline">StockPulse</span>
+                </Button>
+              </Link>
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-warning to-warning/50">
+                  <Crosshair className="h-5 w-5 text-background" />
+                </div>
+                <div>
+                  <h1 className="text-xl font-bold tracking-tight">Tactical Engine</h1>
+                  <p className="text-xs text-muted-foreground">市場狀態機 · 進場三武器 · 動態停利</p>
+                </div>
               </div>
             </div>
-          </div>
-          <Badge variant="outline" className="hidden font-mono text-xs md:flex">
-            {selectedStock.symbol} · {money(result?.price ?? selectedStock.price)}
-          </Badge>
-        </div>
-      </header>
-
-      <main className="container mx-auto space-y-6 px-4 py-6">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="max-w-md flex-1">
-            <StockSearch selectedStock={selectedStock} onSelectStock={setSelectedStock} />
-          </div>
-          <Badge
-            variant={isRealData ? 'default' : 'secondary'}
-            className="flex items-center gap-1.5"
-          >
-            {isRealData ? (
-              <><Wifi className="h-3 w-3" /> Live Data</>
-            ) : (
-              <><WifiOff className="h-3 w-3" /> Simulated</>
-            )}
-          </Badge>
-          {error && (
-            <Badge variant="destructive" className="flex items-center gap-1.5">
-              <AlertCircle className="h-3 w-3" />
-              {error}
+            <Badge variant="outline" className="hidden font-mono text-xs md:flex">
+              {selectedStock.symbol} · {money(result?.price ?? selectedStock.price)}
             </Badge>
-          )}
-        </div>
+          </div>
+        </header>
+      )}
+
+      <main className={embedded ? 'space-y-6' : 'container mx-auto space-y-6 px-4 py-6'}>
+        {!embedded && (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="max-w-md flex-1">
+              <StockSearch selectedStock={selectedStock} onSelectStock={selectStock} />
+            </div>
+            <Badge
+              variant={isRealData ? 'default' : 'secondary'}
+              className="flex items-center gap-1.5"
+            >
+              {isRealData ? (
+                <><Wifi className="h-3 w-3" /> Live Data</>
+              ) : (
+                <><WifiOff className="h-3 w-3" /> Simulated</>
+              )}
+            </Badge>
+            {error && (
+              <Badge variant="destructive" className="flex items-center gap-1.5">
+                <AlertCircle className="h-3 w-3" />
+                {error}
+              </Badge>
+            )}
+          </div>
+        )}
 
         {isInitialLoading || (!result && isLoading) ? (
           <div className="space-y-4">

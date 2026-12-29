@@ -135,10 +135,21 @@ export async function backfillStockHistory(symbol: string, maxDays = 365): Promi
   const existing = loadMatrix();
   const fromDate = days[0]?.date;
   const toDate = days[days.length - 1]?.date;
-  const keep = fromDate && toDate
-    ? existing.filter(s => s.date < fromDate || s.date > toDate)
-    : existing;
-  const next = [...keep, ...days].sort((a, b) => a.date.localeCompare(b.date));
+  // Merge into existing day snapshots so backfilling one symbol does not wipe
+  // other symbols that were recorded for the same dates.
+  const byDate = new Map(existing.map(s => [s.date, { ...s, stocks: { ...s.stocks } }]));
+  for (const day of days) {
+    const prev = byDate.get(day.date);
+    if (prev) {
+      prev.stocks = { ...prev.stocks, ...day.stocks };
+      // Keep existing metadata when merging; only fill missing source.
+      if (!prev.source) prev.source = day.source;
+      byDate.set(day.date, prev);
+    } else {
+      byDate.set(day.date, day);
+    }
+  }
+  const next = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
   saveMatrix(next);
 
   return {
@@ -215,6 +226,7 @@ export interface BackfillResult {
 export interface UseMasterMatrixResult {
   universe: Stock[];
   results: StockMasterResult[];      // analyzed + ranked, capped at top 50
+  allResults: StockMasterResult[];   // unfiltered results (for universe stats)
   isLoading: boolean;
   progress: number;
   totalStocks: number;
@@ -347,8 +359,8 @@ export function useMasterMatrix(): UseMasterMatrixResult {
       const batchDone = batch.map(stock => {
         // Best-effort live fetch; fall back to simulated generation on failure.
         return Promise.all([
-          fetchStockQuote(stock.symbol).catch(() => ({ data: null as unknown, isRealData: false, fromCache: false, error: null })),
-          fetchHistoricalData(stock.symbol).catch(() => ({ data: null as unknown, isRealData: false, fromCache: false, error: null })),
+          fetchStockQuote(stock.symbol).catch(() => ({ data: null as Stock | null, isRealData: false, fromCache: false, error: null as string | null })),
+          fetchHistoricalData(stock.symbol).catch(() => ({ data: null as ReturnType<typeof generateHistoricalData> | null, isRealData: false, fromCache: false, error: null as string | null })),
         ]).then(([quote, hist]) => {
           const price = quote?.data?.price ?? stock.price;
           const changePercent = quote?.data?.changePercent ?? stock.changePercent;
@@ -461,7 +473,10 @@ export function useMasterMatrix(): UseMasterMatrixResult {
       const date = todayStr();
       const now = new Date().toISOString();
       const stocks: Record<string, MatrixStockRow> = {};
+      // Record the full analyzed result set (not the UI-filtered subset) so a
+      // filtered view can't wipe other symbols from today's snapshot.
       for (const r of results) {
+        if (r.error) continue;
         const verdicts: Record<string, Verdict> = {};
         for (const m of r.analyses) verdicts[m.id] = m.verdict;
         stocks[r.symbol] = {
@@ -473,14 +488,15 @@ export function useMasterMatrix(): UseMasterMatrixResult {
           score: r.score,
         };
       }
-      const existing = prev.filter(s => s.date !== date);
+      const existing = prev.find(s => s.date === date);
+      const mergedStocks = { ...(existing?.stocks ?? {}), ...stocks };
       const snapshot: DailySnapshot = {
         date,
         capturedAt: now,
         source: dataSource === 'supabase' ? 'supabase' : 'live',
-        stocks,
+        stocks: mergedStocks,
       };
-      const next = [...existing, snapshot].sort((a, b) => a.date.localeCompare(b.date));
+      const next = [...prev.filter(s => s.date !== date), snapshot].sort((a, b) => a.date.localeCompare(b.date));
       saveMatrix(next);
       return next;
     });
@@ -508,6 +524,7 @@ export function useMasterMatrix(): UseMasterMatrixResult {
   return {
     universe,
     results: filtered,
+    allResults: results,
     isLoading,
     progress,
     totalStocks: universe.length,

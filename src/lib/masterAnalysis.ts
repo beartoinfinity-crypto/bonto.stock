@@ -119,10 +119,15 @@ export function analyzeStock(symbol: string, data: MasterAnalysisInput): MasterA
     ? closes.slice(-200).reduce((a, b) => a + b, 0) / 200
     : price;
 
-  const high52w = highs.length > 0 ? Math.max(...highs) : price;
-  const low52w = lows.length > 0 ? Math.min(...lows) : price;
+  // Use a 52-week window (~252 trading days) when available; label honestly.
+  const window252 = historical.slice(-252);
+  const highs52 = window252.map(h => h.high).filter((n): n is number => typeof n === 'number' && n > 0);
+  const lows52 = window252.map(h => h.low).filter((n): n is number => typeof n === 'number' && n > 0);
+  const high52w = highs52.length > 0 ? Math.max(...highs52) : price;
+  const low52w = lows52.length > 0 ? Math.min(...lows52) : price;
   const pctFromHigh = high52w ? ((price - high52w) / high52w) * 100 : 0;
   const pctFromLow = low52w ? ((price - low52w) / low52w) * 100 : 0;
+  const rangeLabel = window252.length >= 200 ? '52W' : `${window252.length}D`;
 
   // Trend strength: price vs SMAs
   const trendUp = price > sma20 && sma20 > sma50;
@@ -172,7 +177,7 @@ export function analyzeStock(symbol: string, data: MasterAnalysisInput): MasterA
       : 'No meaningful price cushion off the 52-week high. Wait for a pullback before initiating — Graham-style value needs a margin of safety above the raw price level.',
     metrics: [
       { label: 'Price vs SMA200', value: `${((price / sma200 - 1) * 100).toFixed(1)}%`, good: price > sma200 },
-      { label: 'From 52W High', value: `${pctFromHigh.toFixed(1)}%`, good: pctFromHigh < -15 },
+      { label: `From ${rangeLabel} High`, value: `${pctFromHigh.toFixed(1)}%`, good: pctFromHigh < -15 },
       { label: 'P/E', value: pe !== null ? pe.toFixed(1) : 'n/a', good: pe !== null && pe < 20 },
     ],
   });

@@ -8,6 +8,7 @@ import { useStockData } from '@/hooks/useStockData';
 import { Header } from '@/components/Header';
 import { popularStocks } from '@/lib/stockData';
 import { analyzeStock, MasterAnalysis } from '@/lib/masterAnalysis';
+import { useAnalysisSymbol, stockForSymbol } from '@/lib/analysisSymbol';
 import { TrendingUp, TrendingDown, Minus, AlertTriangle, CheckCircle, XCircle, Search, User, Briefcase, Target, Shield, Brain, BarChart3, Activity, Eye, Scale, Zap } from 'lucide-react';
 
 const MASTER_ICONS: Record<string, React.ReactNode> = {
@@ -56,9 +57,15 @@ function confidenceColor(c: number) {
   return 'text-destructive';
 }
 
-export default function TradingMasters() {
-  const [inputSymbol, setInputSymbol] = useState('AAPL');
-  const { selectedStock, historicalData: histData, isLoading, setSelectedStock } = useStockData();
+export default function TradingMasters({ embedded = false }: { embedded?: boolean } = {}) {
+  const { symbol, setSymbol } = useAnalysisSymbol();
+  const [inputSymbol, setInputSymbol] = useState(symbol);
+  const { selectedStock, historicalData: histData, isLoading, setSelectedStock } = useStockData(stockForSymbol(symbol));
+
+  useEffect(() => {
+    setInputSymbol(symbol);
+    if (selectedStock.symbol !== symbol) setSelectedStock(stockForSymbol(symbol));
+  }, [symbol, selectedStock.symbol, setSelectedStock]);
   const [sortBy, setSortBy] = useState<'verdict' | 'confidence'>('confidence');
   const [analyzing, setAnalyzing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -122,40 +129,44 @@ export default function TradingMasters() {
     setAnalyzing(true);
     setProgress(0);
     setAnalyzedSymbol(upper);
-    const found = popularStocks.find(s => s.symbol === upper);
-    setSelectedStock(found ?? { symbol: upper, name: upper, sector: 'Unknown', price: 0, change: 0, changePercent: 0, volume: 0, marketCap: '0', pe: 0, week52High: 0, week52Low: 0 });
+    setSymbol(upper);
+    setSelectedStock(stockForSymbol(upper));
   };
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header />
-      <div className="container mx-auto px-4 py-6 max-w-7xl">
-        {/* Title */}
-        <div className="mb-6">
-          <h1 className="text-3xl font-bold tracking-tight flex items-center gap-3">
-            <User className="h-8 w-8 text-primary" />
-            Trading Masters
-          </h1>
-          <p className="text-muted-foreground mt-2">
-            Ask 12 legendary investors and traders to analyze any stock. Each master is a
-            simplified rule model over the same price/volume/P-E inputs — their calls are
-            approximations, not the real investors' judgment.
-          </p>
-        </div>
+    <div className={embedded ? '' : 'min-h-screen bg-background'}>
+      {!embedded && <Header />}
+      <div className={embedded ? '' : 'container mx-auto px-4 py-6 max-w-7xl'}>
+        {!embedded && (
+          <>
+            {/* Title */}
+            <div className="mb-6">
+              <h1 className="text-3xl font-bold tracking-tight flex items-center gap-3">
+                <User className="h-8 w-8 text-primary" />
+                Trading Masters
+              </h1>
+              <p className="text-muted-foreground mt-2">
+                Ask 12 legendary investors and traders to analyze any stock. Each master is a
+                simplified rule model over the same price/volume/P-E inputs — their calls are
+                approximations, not the real investors' judgment.
+              </p>
+            </div>
 
-        {/* Search Bar */}
-        <form onSubmit={handleSearch} className="flex gap-3 mb-6">
-          <Input
-            value={inputSymbol}
-            onChange={(e) => setInputSymbol(e.target.value.toUpperCase())}
-            placeholder="Enter stock symbol (e.g. AAPL, TSLA, NVDA)"
-            className="max-w-xs font-mono text-lg"
-          />
-          <Button type="submit" disabled={analyzing || isLoading}>
-            <Search className="h-4 w-4 mr-2" />
-            {analyzing ? 'Analyzing...' : 'Analyze'}
-          </Button>
-        </form>
+            {/* Search Bar */}
+            <form onSubmit={handleSearch} className="flex gap-3 mb-6">
+              <Input
+                value={inputSymbol}
+                onChange={(e) => setInputSymbol(e.target.value.toUpperCase())}
+                placeholder="Enter stock symbol (e.g. AAPL, TSLA, NVDA)"
+                className="max-w-xs font-mono text-lg"
+              />
+              <Button type="submit" disabled={analyzing || isLoading}>
+                <Search className="h-4 w-4 mr-2" />
+                {analyzing ? 'Analyzing...' : 'Analyze'}
+              </Button>
+            </form>
+          </>
+        )}
 
         {/* Progress Bar */}
         {analyzing && (

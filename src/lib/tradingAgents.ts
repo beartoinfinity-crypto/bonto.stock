@@ -506,10 +506,10 @@ function portfolioManager(traderPlan: TraderPlan, risk: RiskVerdict[], deps: Eng
     if (!approved) action = 'HOLD';
   }
 
-  const capWeight = traderPlan.action === 'HOLD'
+  const capWeight = traderPlan.action === 'HOLD' || !approved
     ? 0
     : Math.min(...approvers.map((r) => r.maxWeight));
-  const positionWeight = traderPlan.action === 'HOLD'
+  const positionWeight = traderPlan.action === 'HOLD' || !approved
     ? 0
     : Math.round(Math.max(0, capWeight || 0));
 

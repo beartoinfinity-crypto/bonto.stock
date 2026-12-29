@@ -3,16 +3,13 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { BrowserRouter, Routes, Route, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom";
 import Index from "./pages/Index";
 import ScreenerFocus from "./pages/ScreenerFocus";
 import ScreenerTechnical from "./pages/ScreenerTechnical";
 import ScreenerNews from "./pages/ScreenerNews";
 import ScreenerValue from "./pages/ScreenerValue";
-import Tactical from "./pages/Tactical";
-import TradingMasters from "./pages/TradingMasters";
-import TradingAgentsPage from "./pages/TradingAgentsPage";
-import MasterMatrix from "./pages/MasterMatrix";
+import Analysis from "./pages/Analysis";
 import StockHistory from "./pages/StockHistory";
 import TradeLedger from "./pages/TradeLedger";
 import NotFound from "./pages/NotFound";
@@ -31,6 +28,7 @@ import { purgeExpired } from "@/lib/localDb";
 import { startScheduler } from "@/lib/localCron";
 import { fetchRemoteSyncConfig, getClient, pullAll } from "@/lib/supabaseDb";
 import { mobileRedirectTarget } from "@/lib/siteMode";
+import { LegacyAnalysisRedirect } from "@/lib/analysisRoutes";
 import { LanguageProvider } from "@/lib/i18n";
 
 // Purge expired SQLite entries on startup
@@ -93,10 +91,11 @@ const App = () => (
             <Route path="/screener/technical" element={<ScreenerTechnical />} />
             <Route path="/screener/news" element={<ScreenerNews />} />
             <Route path="/screener/value" element={<ScreenerValue />} />
-            <Route path="/tactical" element={<Tactical />} />
-            <Route path="/masters" element={<TradingMasters />} />
-            <Route path="/trading-agents" element={<TradingAgentsPage />} />
-            <Route path="/masters-matrix" element={<MasterMatrix />} />
+            <Route path="/analysis" element={<Analysis />} />
+            <Route path="/tactical" element={<LegacyAnalysisRedirect tab="tactical" />} />
+            <Route path="/masters" element={<LegacyAnalysisRedirect tab="masters" />} />
+            <Route path="/trading-agents" element={<LegacyAnalysisRedirect tab="agents" />} />
+            <Route path="/masters-matrix" element={<LegacyAnalysisRedirect tab="matrix" />} />
             <Route path="/masters-matrix/:symbol" element={<StockHistory />} />
             <Route path="/ledger" element={<TradeLedger />} />
             <Route path="/settings" element={<Settings />} />

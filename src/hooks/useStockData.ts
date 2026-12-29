@@ -23,6 +23,13 @@ export function useStockData(initialStock: Stock = popularStocks[0]): UseStockDa
   const [isRealData, setIsRealData] = useState(false);
   const lastFetchedAt = useRef<string | null>(null);
 
+  // Reset per-symbol freshness so one successful symbol doesn't make the next
+  // (or a failed fallback) appear "Live Data".
+  useEffect(() => {
+    setIsRealData(false);
+    lastFetchedAt.current = null;
+  }, [selectedStock.symbol]);
+
   // Fetch real-time quote
   const quoteQuery = useQuery({
     queryKey: ['stock-quote', selectedStock.symbol],
@@ -35,7 +42,8 @@ export function useStockData(initialStock: Stock = popularStocks[0]): UseStockDa
       if (result.isRealData && !result.fromCache) {
         lastFetchedAt.current = new Date().toISOString();
       }
-      setIsRealData(prev => prev || result.isRealData);
+      // Quote is the freshness anchor for the "Live Data" badge.
+      setIsRealData(result.isRealData);
       return result;
     },
     staleTime: 60 * 1000, // 1 minute
@@ -54,7 +62,6 @@ export function useStockData(initialStock: Stock = popularStocks[0]): UseStockDa
       if (result.isRealData && !result.fromCache) {
         lastFetchedAt.current = new Date().toISOString();
       }
-      setIsRealData(prev => prev || result.isRealData);
       return result;
     },
     staleTime: 60 * 60 * 1000, // 60 minutes — daily bars change once a day
@@ -64,7 +71,7 @@ export function useStockData(initialStock: Stock = popularStocks[0]): UseStockDa
   const currentStock = quoteQuery.data?.data || selectedStock;
   const historicalData = historicalQuery.data?.data || [];
   const signals = historicalData.length > 0 ? generateSignals(historicalData) : [];
-  
+
   // "Last updated" = when fresh data was last fetched from the API,
   // NOT the last trading day in the chart (which stays stale if fetch fails).
   const lastUpdated = lastFetchedAt.current;
@@ -76,7 +83,7 @@ export function useStockData(initialStock: Stock = popularStocks[0]): UseStockDa
     const histReal = historicalQuery.data?.isRealData ?? false;
     const quoteFromCache = quoteQuery.data?.fromCache ?? false;
     const histFromCache = historicalQuery.data?.fromCache ?? false;
-    
+
     if (quoteReal && histReal) {
       if (quoteFromCache && histFromCache) {
         toast.success('Loaded from cache (no API call)', { duration: 2000 });

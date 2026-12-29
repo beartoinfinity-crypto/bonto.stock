@@ -118,7 +118,8 @@ describe('fetchHistoricalData fallback chain', () => {
     const r = await fetchHistoricalData('AAPL');
 
     expect(r.isRealData).toBe(false);
-    expect(r.error).toBe('All providers unavailable');
+    expect(r.error).toContain('unavailable');
+    expect(r.error).toContain('simulated');
     expect(r.data && r.data.length).toBeGreaterThan(0);
   });
 });

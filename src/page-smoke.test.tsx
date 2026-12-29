@@ -38,10 +38,7 @@ import ScreenerFocus from '@/pages/ScreenerFocus';
 import ScreenerTechnical from '@/pages/ScreenerTechnical';
 import ScreenerNews from '@/pages/ScreenerNews';
 import ScreenerValue from '@/pages/ScreenerValue';
-import Tactical from '@/pages/Tactical';
-import TradingMasters from '@/pages/TradingMasters';
-import TradingAgentsPage from '@/pages/TradingAgentsPage';
-import MasterMatrix from '@/pages/MasterMatrix';
+import Analysis from '@/pages/Analysis';
 import StockHistory from '@/pages/StockHistory';
 import TradeLedger from '@/pages/TradeLedger';
 import Settings from '@/pages/Settings';
@@ -69,10 +66,15 @@ const routes: Array<[string, string, ReactNode]> = [
   ['/screener/technical', '/screener/technical', <ScreenerTechnical />],
   ['/screener/news', '/screener/news', <ScreenerNews />],
   ['/screener/value', '/screener/value', <ScreenerValue />],
-  ['/tactical', '/tactical', <Tactical />],
-  ['/masters', '/masters', <TradingMasters />],
-  ['/trading-agents', '/trading-agents', <TradingAgentsPage />],
-  ['/masters-matrix', '/masters-matrix', <MasterMatrix />],
+  ['/analysis', '/analysis', <Analysis />],
+  ['/analysis?tab=agents&symbol=NVDA', '/analysis', <Analysis />],
+  ['/analysis?tab=tactical&symbol=MSFT', '/analysis', <Analysis />],
+  ['/analysis?tab=matrix', '/analysis', <Analysis />],
+  // Old URLs now redirect to /analysis?tab=... (rendered as the hub here).
+  ['/tactical', '/tactical', <Analysis />],
+  ['/masters', '/masters', <Analysis />],
+  ['/trading-agents', '/trading-agents', <Analysis />],
+  ['/masters-matrix', '/masters-matrix', <Analysis />],
   ['/masters-matrix/AAPL', '/masters-matrix/:symbol', <StockHistory />],
   ['/ledger', '/ledger', <TradeLedger />],
   ['/settings', '/settings', <Settings />],

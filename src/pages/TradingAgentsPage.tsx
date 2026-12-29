@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -10,6 +10,7 @@ import { popularStocks, Stock, StockData, generateHistoricalData } from '@/lib/s
 import { fetchStockQuote, fetchHistoricalData } from '@/lib/stockApi';
 import { toast } from 'sonner';
 import { runTradingAgents, TradingAgentsResult, AnalystReport, DebateEntry, RiskVerdict, StageInfo } from '@/lib/tradingAgents';
+import { useAnalysisSymbol, stockForSymbol } from '@/lib/analysisSymbol';
 import {
   TrendingUp, TrendingDown, Minus, SearchCode, Scale, Shield, Target,
   Briefcase, Brain, Users, Gavel, Crosshair, AlertTriangle, CheckCircle, XCircle,
@@ -89,15 +90,17 @@ const ALL_DONE: StageStatus = {
   trader: 'done', risk: 'done', portfolio: 'done', final: 'done',
 };
 
-export default function TradingAgentsPage() {
-  const { selectedStock, setSelectedStock } = useStockData();
+export default function TradingAgentsPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const { symbol, setSymbol } = useAnalysisSymbol();
+  const { selectedStock, setSelectedStock } = useStockData(stockForSymbol(symbol));
+  useEffect(() => {
+    if (selectedStock.symbol !== symbol) setSelectedStock(stockForSymbol(symbol));
+  }, [symbol, selectedStock.symbol, setSelectedStock]);
   const [search, setSearch] = useState('');
   const [result, setResult] = useState<TradingAgentsResult | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stageStatus, setStageStatus] = useState<StageStatus | null>(null);
-
-  const symbol = selectedStock.symbol;
 
   // Resolve a symbol into a self-consistent stock + history, regardless of
   // whether it's a curated universe symbol or a typed custom one. Uses live data
@@ -155,6 +158,7 @@ export default function TradingAgentsPage() {
       const resolved = await resolveForSymbol(sym);
       // Sync the display symbol/badge, but the engine below uses the freshly
       // resolved data explicitly so there is no dependence on state settling.
+      setSymbol(sym);
       setSelectedStock(resolved.stock);
       setSearch('');
       if (!resolved.stock.name || resolved.stock.sector === 'Custom') {
@@ -181,20 +185,22 @@ export default function TradingAgentsPage() {
   const ratingStyle = final ? RATING_STYLES[final.rating] : null;
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header />
-      <main className="container max-w-6xl mx-auto p-4 space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <SearchCode className="h-6 w-6 text-primary" />
-            Trading Agents
-          </h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            A rule-based reimplementation of the multi-agent trading workflow — analyst team, research manager,
-            bull/bear debate, trader, risk committee and portfolio manager. No AI APIs: every stage is driven by
-            deterministic analyzers.
-          </p>
-        </div>
+    <div className={embedded ? '' : 'min-h-screen bg-background'}>
+      {!embedded && <Header />}
+      <main className={embedded ? 'space-y-6' : 'container max-w-6xl mx-auto p-4 space-y-6'}>
+        {!embedded && (
+          <div>
+            <h1 className="text-2xl font-bold flex items-center gap-2">
+              <SearchCode className="h-6 w-6 text-primary" />
+              Trading Agents
+            </h1>
+            <p className="text-muted-foreground text-sm mt-1">
+              A rule-based reimplementation of the multi-agent trading workflow — analyst team, research manager,
+              bull/bear debate, trader, risk committee and portfolio manager. No AI APIs: every stage is driven by
+              deterministic analyzers.
+            </p>
+          </div>
+        )}
 
         <Card>
           <CardContent className="p-4 space-y-3">
@@ -355,7 +361,7 @@ function Report({ result, status }: { result: TradingAgentsResult; status: Stage
               {result.portfolio.approved ? 'Approved' : 'Rejected'}
             </span>
             <Badge variant="outline" title={`${result.portfolio.sizingPersona} persona max is ${PERSONA_CAP[result.portfolio.sizingPersona]}%, risk-scaled to ${result.portfolio.positionWeight}%`}>
-              {result.portfolio.sizingPersona} cap {PERSONA_CAP[result.portfolio.sizingPersona]}% · position {result.portfolio.positionWeight}%
+              {result.portfolio.sizingPersona} cap {PERSONA_CAP[result.portfolio.sizingPersona]}% · position {result.portfolio.approved ? result.portfolio.positionWeight : 0}%
             </Badge>
             <Badge variant={biasBadgeVariant(result.portfolio.signal === 'BUY' ? 'bullish' : result.portfolio.signal === 'SELL' ? 'bearish' : 'neutral')}>
               Signal: {result.portfolio.signal}
@@ -408,7 +414,7 @@ function FinalHero({ result, ratingStyle }: { result: TradingAgentsResult; ratin
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <Metric label="Action" value={final.action} />
           <Metric label="Confidence" value={`${final.confidence}%`} />
-          <Metric label="Position Size" value={`${final.positionWeight}% (${final.sizingPersona} cap ${PERSONA_CAP[final.sizingPersona]}%)`} />
+          <Metric label="Position Size" value={`${final.positionWeight}% (${final.sizingPersona} cap ${PERSONA_CAP[final.sizingPersona]}%)${result.portfolio.approved ? '' : ' (rejected)'}`} />
           <Metric label="Price" value={`$${result.price.toFixed(2)}`} />
         </div>
       </CardContent>
