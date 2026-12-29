@@ -67,14 +67,42 @@ const sentimentConfig: Record<Sentiment, { label: string; icon: typeof TrendingU
   neutral: { label: 'Neutral', icon: Minus, className: 'bg-muted text-muted-foreground border-border' },
 };
 
-async function fetchStockNews(symbol: string): Promise<NewsArticle[]> {
-  if (!(await isEdgeFnAvailable())) {
-    // Return empty — keyword sentiment still works from headlines in the UI
+async function fetchYahooNewsFallback(symbol: string): Promise<NewsArticle[]> {
+  // Fallback via server proxy (works on Vercel prod). Keeps /m useful when
+  // the edge function is rate-limited/unavailable.
+  try {
+    const yahooUrl = `https://query2.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&newsCount=8&quotesCount=0&listsCount=0`;
+    const res = await fetch(`/api/proxy?url=${encodeURIComponent(yahooUrl)}`);
+    if (!res.ok) return [];
+    const json = await res.json();
+    const items = Array.isArray(json?.news) ? json.news : [];
+    return items.slice(0, 8).map((n: any, i: number) => ({
+      id: i + 1,
+      headline: String(n?.title || ''),
+      summary: String(n?.publisher || ''),
+      source: String(n?.publisher || 'Yahoo Finance'),
+      url: String(n?.link || ''),
+      image: n?.thumbnail?.resolutions?.[0]?.url || '',
+      datetime: Number(n?.providerPublishTime || Math.floor(Date.now() / 1000)),
+      category: 'news',
+      related: symbol,
+    })).filter((a: NewsArticle) => a.headline && a.url);
+  } catch {
     return [];
   }
-  const { data, error } = await edgeFn<NewsArticle[]>(`stock-data?symbol=${encodeURIComponent(symbol)}&action=news`);
-  if (error || !data) throw new Error(error || 'Failed to fetch news');
-  return data;
+}
+
+async function fetchStockNews(symbol: string): Promise<NewsArticle[]> {
+  // Primary: edge function (server-side aggregated news).
+  if (await isEdgeFnAvailable()) {
+    const { data, error } = await edgeFn<NewsArticle[]>(`stock-data?symbol=${encodeURIComponent(symbol)}&action=news`);
+    if (!error && Array.isArray(data) && data.length > 0) return data;
+    // Fall through to proxy fallback on error/empty.
+  }
+  const fallback = await fetchYahooNewsFallback(symbol);
+  if (fallback.length > 0) return fallback;
+  // No throw: show an honest empty state rather than a broken panel.
+  return [];
 }
 
 async function fetchAISentiment(articles: NewsArticle[]): Promise<SentimentResult[]> {
@@ -178,7 +206,7 @@ export function StockNews({ symbol }: StockNewsProps) {
           ))
         ) : !articles || articles.length === 0 ? (
           <p className="text-sm text-muted-foreground text-center py-4">
-            No recent news available for {symbol}
+            No news available for {symbol} right now (news feed unavailable or rate-limited).
           </p>
         ) : (
           <>
