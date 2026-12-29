@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+﻿import { useState, useEffect, useCallback } from 'react';
 import { edgeFn, isEdgeFnAvailable } from '@/lib/edgeFn';
 import { fetchHistoricalData, fetchStockQuote } from '@/lib/stockApi';
-import { getStrategyRecommendations, StrategyRecommendation } from '@/lib/strategyRecommendation';
+import { getStrategyRecommendations, StrategyRecommendation, MarketCondition } from '@/lib/strategyRecommendation';
 import { screenerStocks, ScreenerStock } from '@/lib/stockScreener';
 import { generateHistoricalData } from '@/lib/stockData';
+import { computeForecastSignal, computeFocusScore, type ForecastSignal, type FocusScore } from '@/lib/screenerFocus';
 import * as storage from '@/lib/storage';
 
 export interface NewsSentimentSummary {
@@ -26,6 +27,9 @@ export interface SocialSentimentSummary {
 export interface ScreenerResult {
   stock: ScreenerStock;
   combinedSignal: StrategyRecommendation | null;
+  marketCondition: MarketCondition | null;
+  forecast: ForecastSignal | null;
+  focus: FocusScore | null;
   isLoading: boolean;
   error: string | null;
   isSimulated: boolean;
@@ -46,7 +50,7 @@ export interface UseScreenerDataResult {
   fromCache: boolean;
 }
 
-// ─── Keyword-based news sentiment ──────────────────────────────────
+// --- Keyword-based news sentiment ---
 
 const BULLISH_KEYWORDS = [
   'surge', 'surges', 'rally', 'rallies', 'soar', 'soars', 'jump', 'jumps',
@@ -89,7 +93,6 @@ async function fetchNewsSentiment(symbol: string): Promise<NewsSentimentSummary 
     );
     if (error || !Array.isArray(articles) || articles.length === 0) return null;
 
-    // Filter to past 10 days
     const tenDaysAgo = Date.now() / 1000 - 10 * 24 * 60 * 60;
     const recent = articles.filter(a => a.datetime >= tenDaysAgo);
     if (recent.length === 0) return null;
@@ -116,26 +119,17 @@ async function runQueuedSocialSentiment(symbol: string, action: string): Promise
   if (!(await isEdgeFnAvailable())) return null;
   const previous = socialQueue;
   let releaseQueue!: () => void;
-  socialQueue = new Promise<void>((resolve) => {
-    releaseQueue = resolve;
-  });
+  socialQueue = new Promise<void>((resolve) => { releaseQueue = resolve; });
 
   await previous;
-
   try {
     const elapsed = Date.now() - socialLastRunAt;
     if (elapsed < SOCIAL_REQUEST_GAP_MS) {
       await new Promise((resolve) => setTimeout(resolve, SOCIAL_REQUEST_GAP_MS - elapsed));
     }
-
-    const { data, error } = await edgeFn('social-sentiment', {
-      symbol, action,
-    });
-
+    const { data, error } = await edgeFn('social-sentiment', { symbol, action });
     socialLastRunAt = Date.now();
-
     if (error || !data?.success || !data?.data) return null;
-
     return {
       sentiment: data.data.sentiment,
       confirmation: data.data.confirmation,
@@ -160,22 +154,37 @@ async function fetchSocialSentiment(symbol: string, action: string): Promise<Soc
   }
 }
 
-// ─── Local persistence helpers ─────────────────────────────────────
+// --- Local persistence helpers ---
 
-const SCREENER_CACHE_KEY = 'stockpulse_screener_results';
+const SCREENER_CACHE_KEY = 'stockpulse_screener_results_v2';
+
+interface DBSignalData {
+  signal: StrategyRecommendation;
+  marketCondition?: MarketCondition | null;
+  forecast?: ForecastSignal | null;
+  isSimulated?: boolean;
+  price: number | null;
+  change: number | null;
+  changePercent: number | null;
+  newsSentiment?: NewsSentimentSummary | null;
+  socialSentiment?: SocialSentimentSummary | null;
+}
 
 interface StoredScreenerData {
   entries: Record<string, DBSignalData>;
   computedAt: string;
 }
 
-interface DBSignalData {
-  signal: StrategyRecommendation;
-  price: number | null;
-  change: number | null;
-  changePercent: number | null;
-  newsSentiment?: NewsSentimentSummary | null;
-  socialSentiment?: SocialSentimentSummary | null;
+function attachFocus(row: Omit<ScreenerResult, 'focus'>): ScreenerResult {
+  const focus = computeFocusScore({
+    combinedSignal: row.combinedSignal,
+    marketCondition: row.marketCondition,
+    newsSentiment: row.newsSentiment,
+    socialSentiment: row.socialSentiment,
+    forecast: row.forecast,
+    isSimulated: row.isSimulated,
+  });
+  return { ...row, focus };
 }
 
 function loadFromCache(): { results: ScreenerResult[]; computedAt: Date } | null {
@@ -189,19 +198,20 @@ function loadFromCache(): { results: ScreenerResult[]; computedAt: Date } | null
     for (const stock of screenerStocks) {
       const row = stored.entries[stock.symbol];
       if (row) {
-        const signal = row.signal || (row as unknown as StrategyRecommendation);
-        results.push({
+        results.push(attachFocus({
           stock,
-          combinedSignal: signal,
+          combinedSignal: row.signal || (row as unknown as StrategyRecommendation),
+          marketCondition: row.marketCondition ?? null,
+          forecast: row.forecast ?? null,
           isLoading: false,
           error: null,
-          isSimulated: false,
+          isSimulated: row.isSimulated ?? false,
           price: row.price ?? null,
           change: row.change ?? null,
           changePercent: row.changePercent ?? null,
           newsSentiment: row.newsSentiment ?? null,
           socialSentiment: row.socialSentiment ?? null,
-        });
+        }));
       }
     }
 
@@ -219,6 +229,9 @@ function saveToCache(results: ScreenerResult[]): void {
       if (r.combinedSignal && !r.isLoading) {
         entries[r.stock.symbol] = {
           signal: r.combinedSignal,
+          marketCondition: r.marketCondition,
+          forecast: r.forecast,
+          isSimulated: r.isSimulated,
           price: r.price,
           change: r.change,
           changePercent: r.changePercent,
@@ -235,7 +248,7 @@ function saveToCache(results: ScreenerResult[]): void {
   }
 }
 
-// ─── Hook ──────────────────────────────────────────────────────────
+// --- Hook ---
 
 export function useScreenerData(): UseScreenerDataResult {
   const [results, setResults] = useState<ScreenerResult[]>([]);
@@ -246,7 +259,6 @@ export function useScreenerData(): UseScreenerDataResult {
 
   const analyzeStock = useCallback(async (stock: ScreenerStock): Promise<ScreenerResult> => {
     try {
-      // Fetch quote, historical, and news in parallel
       const [quoteResult, histResult, newsSentiment] = await Promise.all([
         fetchStockQuote(stock.symbol),
         fetchHistoricalData(stock.symbol),
@@ -267,27 +279,30 @@ export function useScreenerData(): UseScreenerDataResult {
       }
 
       const recommendations = getStrategyRecommendations(dataToAnalyze);
-      const combinedSignal = recommendations.recommendations.find(
-        r => r.strategy === 'Combined Signal'
-      ) || null;
+      const combinedSignal = recommendations.recommendations.find(r => r.strategy === 'Combined Signal') || null;
+      const marketCondition = recommendations.marketCondition ?? null;
+      const forecast = isSimulated ? null : computeForecastSignal(dataToAnalyze, 30);
 
-      // Fetch social sentiment (with timeout to avoid blocking)
       const action = combinedSignal?.action || 'HOLD';
       const socialSentiment = await Promise.race([
         fetchSocialSentiment(stock.symbol, action),
         new Promise<null>(resolve => setTimeout(() => resolve(null), 15000)),
       ]);
 
-      return { stock, combinedSignal, isLoading: false, error: null, isSimulated, price, change, changePercent, newsSentiment, socialSentiment };
+      return attachFocus({
+        stock, combinedSignal, marketCondition, forecast, isLoading: false, error: null, isSimulated,
+        price, change, changePercent, newsSentiment, socialSentiment,
+      });
     } catch {
       const basePrice = 100 + Math.random() * 400;
       const simulatedData = generateHistoricalData(basePrice);
       const recommendations = getStrategyRecommendations(simulatedData);
-      const combinedSignal = recommendations.recommendations.find(
-        r => r.strategy === 'Combined Signal'
-      ) || null;
-
-      return { stock, combinedSignal, isLoading: false, error: null, isSimulated: true, price: null, change: null, changePercent: null, newsSentiment: null, socialSentiment: null };
+      const combinedSignal = recommendations.recommendations.find(r => r.strategy === 'Combined Signal') || null;
+      return attachFocus({
+        stock, combinedSignal, marketCondition: recommendations.marketCondition ?? null, forecast: null,
+        isLoading: false, error: null, isSimulated: true,
+        price: null, change: null, changePercent: null, newsSentiment: null, socialSentiment: null,
+      });
     }
   }, []);
 
@@ -309,7 +324,8 @@ export function useScreenerData(): UseScreenerDataResult {
     setProgress(0);
 
     const initialResults: ScreenerResult[] = screenerStocks.map(stock => ({
-      stock, combinedSignal: null, isLoading: true, error: null, isSimulated: false,
+      stock, combinedSignal: null, marketCondition: null, forecast: null, focus: null,
+      isLoading: true, error: null, isSimulated: false,
       price: null, change: null, changePercent: null, newsSentiment: null, socialSentiment: null,
     }));
     setResults(initialResults);
@@ -321,10 +337,7 @@ export function useScreenerData(): UseScreenerDataResult {
       const batch = screenerStocks.slice(i, i + batchSize);
       const batchResults = await Promise.all(batch.map(stock => analyzeStock(stock)));
 
-      batchResults.forEach((result, idx) => {
-        updatedResults[i + idx] = result;
-      });
-
+      batchResults.forEach((result, idx) => { updatedResults[i + idx] = result; });
       setResults([...updatedResults]);
       setProgress(Math.min(i + batchSize, screenerStocks.length));
 
@@ -338,17 +351,7 @@ export function useScreenerData(): UseScreenerDataResult {
     setIsLoading(false);
   }, [analyzeStock]);
 
-  useEffect(() => {
-    loadAllStocks();
-  }, [loadAllStocks]);
+  useEffect(() => { loadAllStocks(); }, [loadAllStocks]);
 
-  return {
-    results,
-    isLoading,
-    progress,
-    totalStocks: screenerStocks.length,
-    refreshAll: loadAllStocks,
-    lastUpdated,
-    fromCache,
-  };
+  return { results, isLoading, progress, totalStocks: screenerStocks.length, refreshAll: loadAllStocks, lastUpdated, fromCache };
 }

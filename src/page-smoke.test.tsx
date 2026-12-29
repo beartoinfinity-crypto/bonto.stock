@@ -34,7 +34,10 @@ vi.mock('sql.js', () => {
 });
 
 import Index from '@/pages/Index';
-import Screener from '@/pages/Screener';
+import ScreenerFocus from '@/pages/ScreenerFocus';
+import ScreenerTechnical from '@/pages/ScreenerTechnical';
+import ScreenerNews from '@/pages/ScreenerNews';
+import ScreenerValue from '@/pages/ScreenerValue';
 import Tactical from '@/pages/Tactical';
 import TradingMasters from '@/pages/TradingMasters';
 import TradingAgentsPage from '@/pages/TradingAgentsPage';
@@ -61,7 +64,11 @@ const queryClient = new QueryClient({
 // [initialEntries path, Route path pattern, page element]
 const routes: Array<[string, string, ReactNode]> = [
   ['/', '/', <Index />],
-  ['/screener', '/screener', <Screener />],
+  ['/screener', '/screener', <ScreenerFocus />],
+  ['/screener/focus', '/screener/focus', <ScreenerFocus />],
+  ['/screener/technical', '/screener/technical', <ScreenerTechnical />],
+  ['/screener/news', '/screener/news', <ScreenerNews />],
+  ['/screener/value', '/screener/value', <ScreenerValue />],
   ['/tactical', '/tactical', <Tactical />],
   ['/masters', '/masters', <TradingMasters />],
   ['/trading-agents', '/trading-agents', <TradingAgentsPage />],

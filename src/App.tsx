@@ -5,7 +5,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import Index from "./pages/Index";
-import Screener from "./pages/Screener";
+import ScreenerFocus from "./pages/ScreenerFocus";
+import ScreenerTechnical from "./pages/ScreenerTechnical";
+import ScreenerNews from "./pages/ScreenerNews";
+import ScreenerValue from "./pages/ScreenerValue";
 import Tactical from "./pages/Tactical";
 import TradingMasters from "./pages/TradingMasters";
 import TradingAgentsPage from "./pages/TradingAgentsPage";
@@ -85,7 +88,11 @@ const App = () => (
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<IndexRoute />} />
-            <Route path="/screener" element={<Screener />} />
+            <Route path="/screener" element={<ScreenerFocus />} />
+            <Route path="/screener/focus" element={<ScreenerFocus />} />
+            <Route path="/screener/technical" element={<ScreenerTechnical />} />
+            <Route path="/screener/news" element={<ScreenerNews />} />
+            <Route path="/screener/value" element={<ScreenerValue />} />
             <Route path="/tactical" element={<Tactical />} />
             <Route path="/masters" element={<TradingMasters />} />
             <Route path="/trading-agents" element={<TradingAgentsPage />} />
