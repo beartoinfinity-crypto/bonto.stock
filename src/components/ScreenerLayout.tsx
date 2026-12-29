@@ -42,10 +42,13 @@ export function ScreenerLayout({ title, subtitle, lastUpdated, fromCache, isLoad
             </div>
             <div className="flex items-center gap-3">
               {lastUpdated && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground hidden sm:flex">
+                <div
+                  className="flex items-center gap-2 text-xs text-muted-foreground hidden sm:flex"
+                  title={fromCache ? "Reusing today's cached screen; click Refresh to recompute." : 'Freshly computed from live data.'}
+                >
                   {fromCache ? <Database className="h-3.5 w-3.5" /> : <Zap className="h-3.5 w-3.5" />}
                   <div className="text-right">
-                    <div className="font-medium">{fromCache ? 'Cached' : 'Live analysis'}</div>
+                    <div className="font-medium">{fromCache ? 'Cached (today)' : 'Live analysis'}</div>
                     <div>
                       {lastUpdated.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}{' '}
                       {lastUpdated.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}

@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useCallback } from 'react';
+﻿import { useSyncExternalStore, useEffect } from 'react';
 import { edgeFn, isEdgeFnAvailable } from '@/lib/edgeFn';
 import { fetchHistoricalData, fetchStockQuote } from '@/lib/stockApi';
 import { getStrategyRecommendations, StrategyRecommendation, MarketCondition } from '@/lib/strategyRecommendation';
@@ -187,44 +187,64 @@ function attachFocus(row: Omit<ScreenerResult, 'focus'>): ScreenerResult {
   return { ...row, focus };
 }
 
-function loadFromCache(): { results: ScreenerResult[]; computedAt: Date } | null {
+/** Same local calendar day — daily bars and the 10-day news window don't change
+ * within a day, so a completed screen can be reused across tabs and reloads. */
+export function isSameLocalDay(a: Date, b: Date): boolean {
+  return a.getFullYear() === b.getFullYear()
+    && a.getMonth() === b.getMonth()
+    && a.getDate() === b.getDate();
+}
+
+function readStoredEntries(): StoredScreenerData | null {
   try {
     const raw = storage.getItem(SCREENER_CACHE_KEY);
     if (!raw) return null;
     const stored: StoredScreenerData = JSON.parse(raw);
     if (!stored.entries || Object.keys(stored.entries).length === 0) return null;
-
-    const results: ScreenerResult[] = [];
-    for (const stock of screenerStocks) {
-      const row = stored.entries[stock.symbol];
-      if (row) {
-        results.push(attachFocus({
-          stock,
-          combinedSignal: row.signal || (row as unknown as StrategyRecommendation),
-          marketCondition: row.marketCondition ?? null,
-          forecast: row.forecast ?? null,
-          isLoading: false,
-          error: null,
-          isSimulated: row.isSimulated ?? false,
-          price: row.price ?? null,
-          change: row.change ?? null,
-          changePercent: row.changePercent ?? null,
-          newsSentiment: row.newsSentiment ?? null,
-          socialSentiment: row.socialSentiment ?? null,
-        }));
-      }
-    }
-
-    if (results.length === 0) return null;
-    return { results, computedAt: new Date(stored.computedAt) };
+    return stored;
   } catch {
     return null;
   }
 }
 
+function rowFromStored(stock: ScreenerStock, row: DBSignalData): ScreenerResult {
+  return attachFocus({
+    stock,
+    combinedSignal: row.signal || (row as unknown as StrategyRecommendation),
+    marketCondition: row.marketCondition ?? null,
+    forecast: row.forecast ?? null,
+    isLoading: false,
+    error: null,
+    isSimulated: row.isSimulated ?? false,
+    price: row.price ?? null,
+    change: row.change ?? null,
+    changePercent: row.changePercent ?? null,
+    newsSentiment: row.newsSentiment ?? null,
+    socialSentiment: row.socialSentiment ?? null,
+  });
+}
+
+function loadFromCache(): { results: ScreenerResult[]; computedAt: Date; complete: boolean } | null {
+  const stored = readStoredEntries();
+  if (!stored) return null;
+
+  const results: ScreenerResult[] = [];
+  for (const stock of screenerStocks) {
+    const row = stored.entries[stock.symbol];
+    if (row) results.push(rowFromStored(stock, row));
+  }
+  if (results.length === 0) return null;
+  return {
+    results,
+    computedAt: new Date(stored.computedAt),
+    complete: results.length === screenerStocks.length,
+  };
+}
+
+/** Merge completed rows into the cache so a partial run survives a reload or tab switch. */
 function saveToCache(results: ScreenerResult[]): void {
   try {
-    const entries: Record<string, DBSignalData> = {};
+    const entries: Record<string, DBSignalData> = { ...(readStoredEntries()?.entries ?? {}) };
     for (const r of results) {
       if (r.combinedSignal && !r.isLoading) {
         entries[r.stock.symbol] = {
@@ -248,110 +268,163 @@ function saveToCache(results: ScreenerResult[]): void {
   }
 }
 
-// --- Hook ---
+// --- Shared store: one analysis run across all /screener/* tabs ---
 
-export function useScreenerData(): UseScreenerDataResult {
-  const [results, setResults] = useState<ScreenerResult[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [progress, setProgress] = useState(0);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [fromCache, setFromCache] = useState(false);
+interface ScreenerStoreState {
+  results: ScreenerResult[];
+  isLoading: boolean;
+  progress: number;
+  lastUpdated: Date | null;
+  fromCache: boolean;
+}
 
-  const analyzeStock = useCallback(async (stock: ScreenerStock): Promise<ScreenerResult> => {
-    try {
-      const [quoteResult, histResult, newsSentiment] = await Promise.all([
-        fetchStockQuote(stock.symbol),
-        fetchHistoricalData(stock.symbol),
-        fetchNewsSentiment(stock.symbol),
-      ]);
+let snapshot: ScreenerStoreState = {
+  results: [],
+  isLoading: true,
+  progress: 0,
+  lastUpdated: null,
+  fromCache: false,
+};
+const listeners = new Set<() => void>();
+let activeRun: Promise<void> | null = null;
 
-      const price = quoteResult.data?.price ?? null;
-      const change = quoteResult.data?.change ?? null;
-      const changePercent = quoteResult.data?.changePercent ?? null;
+function setState(patch: Partial<ScreenerStoreState>): void {
+  snapshot = { ...snapshot, ...patch };
+  for (const listener of listeners) listener();
+}
 
-      let dataToAnalyze = histResult.data;
-      let isSimulated = !histResult.isRealData;
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
 
-      if (histResult.error || !histResult.data || histResult.data.length < 100) {
-        const basePrice = price || (100 + Math.random() * 400);
-        dataToAnalyze = generateHistoricalData(basePrice);
-        isSimulated = true;
-      }
+function getSnapshot(): ScreenerStoreState {
+  return snapshot;
+}
 
-      const recommendations = getStrategyRecommendations(dataToAnalyze);
-      const combinedSignal = recommendations.recommendations.find(r => r.strategy === 'Combined Signal') || null;
-      const marketCondition = recommendations.marketCondition ?? null;
-      const forecast = isSimulated ? null : computeForecastSignal(dataToAnalyze, 30);
+async function analyzeStock(stock: ScreenerStock): Promise<ScreenerResult> {
+  try {
+    const [quoteResult, histResult, newsSentiment] = await Promise.all([
+      fetchStockQuote(stock.symbol),
+      fetchHistoricalData(stock.symbol),
+      fetchNewsSentiment(stock.symbol),
+    ]);
 
-      const action = combinedSignal?.action || 'HOLD';
-      const socialSentiment = await Promise.race([
-        fetchSocialSentiment(stock.symbol, action),
-        new Promise<null>(resolve => setTimeout(() => resolve(null), 15000)),
-      ]);
+    const price = quoteResult.data?.price ?? null;
+    const change = quoteResult.data?.change ?? null;
+    const changePercent = quoteResult.data?.changePercent ?? null;
 
-      return attachFocus({
-        stock, combinedSignal, marketCondition, forecast, isLoading: false, error: null, isSimulated,
-        price, change, changePercent, newsSentiment, socialSentiment,
-      });
-    } catch {
-      const basePrice = 100 + Math.random() * 400;
-      const simulatedData = generateHistoricalData(basePrice);
-      const recommendations = getStrategyRecommendations(simulatedData);
-      const combinedSignal = recommendations.recommendations.find(r => r.strategy === 'Combined Signal') || null;
-      return attachFocus({
-        stock, combinedSignal, marketCondition: recommendations.marketCondition ?? null, forecast: null,
-        isLoading: false, error: null, isSimulated: true,
-        price: null, change: null, changePercent: null, newsSentiment: null, socialSentiment: null,
-      });
-    }
-  }, []);
+    let dataToAnalyze = histResult.data;
+    let isSimulated = !histResult.isRealData;
 
-  const loadAllStocks = useCallback(async (force = false) => {
-    if (!force) {
-      const cached = loadFromCache();
-      if (cached && cached.results.length > 0) {
-        setResults(cached.results);
-        setLastUpdated(cached.computedAt);
-        setFromCache(true);
-        setIsLoading(false);
-        setProgress(screenerStocks.length);
-        return;
-      }
+    if (histResult.error || !histResult.data || histResult.data.length < 100) {
+      const basePrice = price || (100 + Math.random() * 400);
+      dataToAnalyze = generateHistoricalData(basePrice);
+      isSimulated = true;
     }
 
-    setIsLoading(true);
-    setFromCache(false);
-    setProgress(0);
+    const recommendations = getStrategyRecommendations(dataToAnalyze);
+    const combinedSignal = recommendations.recommendations.find(r => r.strategy === 'Combined Signal') || null;
+    const marketCondition = recommendations.marketCondition ?? null;
+    const forecast = isSimulated ? null : computeForecastSignal(dataToAnalyze, 30);
 
-    const initialResults: ScreenerResult[] = screenerStocks.map(stock => ({
-      stock, combinedSignal: null, marketCondition: null, forecast: null, focus: null,
-      isLoading: true, error: null, isSimulated: false,
+    const action = combinedSignal?.action || 'HOLD';
+    const socialSentiment = await Promise.race([
+      fetchSocialSentiment(stock.symbol, action),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), 15000)),
+    ]);
+
+    return attachFocus({
+      stock, combinedSignal, marketCondition, forecast, isLoading: false, error: null, isSimulated,
+      price, change, changePercent, newsSentiment, socialSentiment,
+    });
+  } catch {
+    const basePrice = 100 + Math.random() * 400;
+    const simulatedData = generateHistoricalData(basePrice);
+    const recommendations = getStrategyRecommendations(simulatedData);
+    const combinedSignal = recommendations.recommendations.find(r => r.strategy === 'Combined Signal') || null;
+    return attachFocus({
+      stock, combinedSignal, marketCondition: recommendations.marketCondition ?? null, forecast: null,
+      isLoading: false, error: null, isSimulated: true,
       price: null, change: null, changePercent: null, newsSentiment: null, socialSentiment: null,
-    }));
-    setResults(initialResults);
+    });
+  }
+}
 
+function ensureLoaded(force = false): Promise<void> {
+  // Already running (e.g. user switched tabs or StrictMode double-effect):
+  // reuse the in-flight run instead of starting a duplicate analysis.
+  if (activeRun) return activeRun;
+
+  const cached = force ? null : loadFromCache();
+  const sameDay = cached && isSameLocalDay(cached.computedAt, new Date());
+  if (cached?.complete && sameDay) {
+    setState({
+      results: cached.results,
+      isLoading: false,
+      progress: screenerStocks.length,
+      lastUpdated: cached.computedAt,
+      fromCache: true,
+    });
+    return Promise.resolve();
+  }
+
+  // Yesterday's rows can't be partly reused — a new day needs a full re-run.
+  // Same-day partial runs resume from the entries already computed.
+  const cachedBySymbol = new Map((sameDay ? cached?.results ?? [] : []).map(r => [r.stock.symbol, r]));
+  const updatedResults: ScreenerResult[] = screenerStocks.map(stock => cachedBySymbol.get(stock.symbol) ?? {
+    stock, combinedSignal: null, marketCondition: null, forecast: null, focus: null,
+    isLoading: true, error: null, isSimulated: false,
+    price: null, change: null, changePercent: null, newsSentiment: null, socialSentiment: null,
+  });
+  const doneCount = updatedResults.filter(r => !r.isLoading).length;
+
+  setState({
+    results: [...updatedResults],
+    isLoading: true,
+    progress: doneCount,
+    fromCache: doneCount > 0,
+  });
+
+  activeRun = (async () => {
     const batchSize = 2;
-    const updatedResults: ScreenerResult[] = [...initialResults];
-
     for (let i = 0; i < screenerStocks.length; i += batchSize) {
       const batch = screenerStocks.slice(i, i + batchSize);
-      const batchResults = await Promise.all(batch.map(stock => analyzeStock(stock)));
-
-      batchResults.forEach((result, idx) => { updatedResults[i + idx] = result; });
-      setResults([...updatedResults]);
-      setProgress(Math.min(i + batchSize, screenerStocks.length));
-
+      const pending = batch
+        .map((stock, idx) => ({ stock, idx: i + idx }))
+        .filter(({ idx }) => updatedResults[idx].isLoading);
+      if (pending.length > 0) {
+        const batchResults = await Promise.all(pending.map(({ stock }) => analyzeStock(stock)));
+        batchResults.forEach((result, idx) => { updatedResults[pending[idx].idx] = result; });
+        saveToCache(updatedResults);
+      }
+      setState({
+        results: [...updatedResults],
+        progress: Math.min(i + batchSize, screenerStocks.length),
+      });
       if (i + batchSize < screenerStocks.length) {
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
+    setState({ isLoading: false, lastUpdated: new Date(), fromCache: false });
+  })().finally(() => { activeRun = null; });
 
-    saveToCache(updatedResults);
-    setLastUpdated(new Date());
-    setIsLoading(false);
-  }, [analyzeStock]);
+  return activeRun;
+}
 
-  useEffect(() => { loadAllStocks(); }, [loadAllStocks]);
+// --- Hook ---
 
-  return { results, isLoading, progress, totalStocks: screenerStocks.length, refreshAll: loadAllStocks, lastUpdated, fromCache };
+export function useScreenerData(): UseScreenerDataResult {
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  useEffect(() => { void ensureLoaded(false); }, []);
+
+  return {
+    results: state.results,
+    isLoading: state.isLoading,
+    progress: state.progress,
+    totalStocks: screenerStocks.length,
+    refreshAll: (force = true) => { void ensureLoaded(force); },
+    lastUpdated: state.lastUpdated,
+    fromCache: state.fromCache,
+  };
 }
