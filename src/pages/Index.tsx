@@ -25,6 +25,7 @@ import { analyzeMarketConditions } from '@/lib/strategyRecommendation';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AlertCircle, Wifi, WifiOff, Info, X } from 'lucide-react';
 import { popularStocks } from '@/lib/stockData';
 
@@ -170,85 +171,119 @@ const Index = () => {
           </div>
         ) : (
           <div className="grid grid-cols-12 gap-6">
-            {/* Left Column - Main Charts */}
+            {/* Left Column - price, structure, indicators */}
             <div className="col-span-12 lg:col-span-8 space-y-6">
-              {/* Stock Metrics */}
               <div className="animate-fade-in">
                 <StockMetrics stock={selectedStock} historicalData={historicalData} />
               </div>
 
-              {/* Price Chart */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.1s' }}>
+              <div className="animate-fade-in" style={{ animationDelay: '0.05s' }}>
                 <PriceChart data={historicalData} symbol={selectedStock.symbol} lastUpdated={lastUpdated} onRefresh={refetch} />
               </div>
 
-              {/* Market Structure */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.12s' }}>
-                <MarketStructure data={historicalData} symbol={selectedStock.symbol} />
-              </div>
+              {/* Grouped: chart structure + analyst read (same price-structure story) */}
+              <section className="animate-fade-in space-y-3" style={{ animationDelay: '0.1s' }}>
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">Structure & analysis</h2>
+                  <p className="text-xs text-muted-foreground">How price is behaving: support/resistance structure and a rule-based chart read.</p>
+                </div>
+                <Tabs defaultValue="structure" className="w-full">
+                  <TabsList className="grid w-full grid-cols-2">
+                    <TabsTrigger value="structure">Market structure</TabsTrigger>
+                    <TabsTrigger value="analyst">Analyst read</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="structure" className="mt-4">
+                    <MarketStructure data={historicalData} symbol={selectedStock.symbol} />
+                  </TabsContent>
+                  <TabsContent value="analyst" className="mt-4">
+                    <ChartAnalyst data={historicalData} symbol={selectedStock.symbol} />
+                  </TabsContent>
+                </Tabs>
+              </section>
 
-              {/* Analyst Commentary */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.15s' }}>
-                <ChartAnalyst data={historicalData} symbol={selectedStock.symbol} />
-              </div>
+              {/* Grouped: momentum/oscillator indicators */}
+              <section className="animate-fade-in space-y-3" style={{ animationDelay: '0.15s' }}>
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">Momentum indicators</h2>
+                  <p className="text-xs text-muted-foreground">Oscillators that measure speed/strength. Use together, not as standalone signals.</p>
+                </div>
+                <Tabs defaultValue="overview" className="w-full">
+                  <TabsList className="grid w-full grid-cols-3">
+                    <TabsTrigger value="overview">Overview</TabsTrigger>
+                    <TabsTrigger value="rsi">RSI (MTF)</TabsTrigger>
+                    <TabsTrigger value="kdj">KDJ</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="overview" className="mt-4">
+                    <TechnicalIndicators data={historicalData} />
+                  </TabsContent>
+                  <TabsContent value="rsi" className="mt-4">
+                    <MultiTimeframeRSI data={historicalData} />
+                  </TabsContent>
+                  <TabsContent value="kdj" className="mt-4">
+                    <KDJIndicator data={historicalData} />
+                  </TabsContent>
+                </Tabs>
+              </section>
 
-              {/* Technical Indicators */}
               <div className="animate-fade-in" style={{ animationDelay: '0.2s' }}>
-                <TechnicalIndicators data={historicalData} />
-              </div>
-
-              {/* Multi-Timeframe RSI */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.25s' }}>
-                <MultiTimeframeRSI data={historicalData} />
-              </div>
-
-              {/* KDJ Indicator */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.27s' }}>
-                <KDJIndicator data={historicalData} />
-              </div>
-
-              {/* Forecast Simulator */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.3s' }}>
                 <ForecastSimulator data={historicalData} symbol={selectedStock.symbol} />
               </div>
             </div>
 
-            {/* Right Column - Signals & Strategy */}
+            {/* Right Column - action, signals, context */}
             <div className="col-span-12 lg:col-span-4 space-y-6">
-              {/* Today's Action Plan */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.12s' }}>
+              <div className="animate-fade-in" style={{ animationDelay: '0.05s' }}>
                 <TodayActionPlan data={historicalData} signals={signals} symbol={selectedStock.symbol} currentPrice={selectedStock.price} />
               </div>
 
-              {/* Social Sentiment Cross-Check */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.13s' }}>
-                <SocialSentimentCheck
-                  symbol={selectedStock.symbol}
-                  companyName={selectedStock.name}
-                  action={socialAction}
-                  changePercent={selectedStock.changePercent}
-                />
-              </div>
+              {/* Grouped: trade signals + options positioning */}
+              <section className="animate-fade-in space-y-3" style={{ animationDelay: '0.1s' }}>
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">Signals & positioning</h2>
+                  <p className="text-xs text-muted-foreground">Rule-based trade signals and options positioning context.</p>
+                </div>
+                <Tabs defaultValue="signals" className="w-full">
+                  <TabsList className="grid w-full grid-cols-2">
+                    <TabsTrigger value="signals">Trade signals</TabsTrigger>
+                    <TabsTrigger value="pcr">Put/Call</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="signals" className="mt-4">
+                    <SignalPanel signals={signals} />
+                  </TabsContent>
+                  <TabsContent value="pcr" className="mt-4">
+                    <PutCallRatio data={historicalData} symbol={selectedStock.symbol} />
+                  </TabsContent>
+                </Tabs>
+              </section>
 
-              {/* Sentiment Monitor */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.14s' }}>
-                <SentimentMonitor data={historicalData} />
-              </div>
-
-              {/* Liquidity Monitor */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.16s' }}>
-                <LiquidityMonitor data={historicalData} />
-              </div>
-
-              {/* Signal Panel */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.15s' }}>
-                <SignalPanel signals={signals} />
-              </div>
-
-              {/* Put/Call Ratio */}
-              <div className="animate-fade-in" style={{ animationDelay: '0.18s' }}>
-                <PutCallRatio data={historicalData} symbol={selectedStock.symbol} />
-              </div>
+              {/* Grouped: sentiment + liquidity context */}
+              <section className="animate-fade-in space-y-3" style={{ animationDelay: '0.15s' }}>
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">Market context</h2>
+                  <p className="text-xs text-muted-foreground">Sentiment and liquidity context behind the move. Supporting signals, not triggers.</p>
+                </div>
+                <Tabs defaultValue="sentiment" className="w-full">
+                  <TabsList className="grid w-full grid-cols-3">
+                    <TabsTrigger value="sentiment">Sentiment</TabsTrigger>
+                    <TabsTrigger value="social">Social</TabsTrigger>
+                    <TabsTrigger value="liquidity">Liquidity</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="sentiment" className="mt-4">
+                    <SentimentMonitor data={historicalData} />
+                  </TabsContent>
+                  <TabsContent value="social" className="mt-4">
+                    <SocialSentimentCheck
+                      symbol={selectedStock.symbol}
+                      companyName={selectedStock.name}
+                      action={socialAction}
+                      changePercent={selectedStock.changePercent}
+                    />
+                  </TabsContent>
+                  <TabsContent value="liquidity" className="mt-4">
+                    <LiquidityMonitor data={historicalData} />
+                  </TabsContent>
+                </Tabs>
+              </section>
             </div>
           </div>
         )}
