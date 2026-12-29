@@ -1,12 +1,13 @@
 /**
- * MobileStock — mobile-first stock detail view (touch-optimized).
+ * MobileStock — mobile-first decision view.
  *
- * Routes:  /m          → hub (search + popular list)
- *          /m/:symbol  → detail (sticky header, price, touch chart,
- *                        key stats, news, fixed action bar)
+ * Routes:  /m          → hub (search + recents/watchlist + popular starters)
+ *          /m/:symbol  → detail (price, chart, rule-based decision card,
+ *                        key levels/plan, stats, news)
  *
- * Daily close-only bars — the feed has no intraday data, so timeframes are
- * 1M…5Y/All rather than the 1D/5D intraday ranges of a Level-2 product.
+ * Purpose: give a phone user a fast, honest "what matters now?" answer for a
+ * symbol using the app's existing rule-based engines (no AI, no new APIs).
+ * Daily close-only bars — no intraday data.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,10 +19,12 @@ import type { TooltipProps } from 'recharts';
 import {
   ArrowLeft, Star, TrendingUp, TrendingDown, Info, Newspaper,
   Wifi, WifiOff, AlertCircle, Smartphone, Search, Monitor,
+  Shield, Target, Activity, ChevronRight, BarChart3, Brain, Crosshair,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { StockSearch } from '@/components/StockSearch';
 import { StockNews } from '@/components/StockNews';
 import { useStockData } from '@/hooks/useStockData';
@@ -30,12 +33,15 @@ import { allowFullSite } from '@/lib/siteMode';
 import { Stock, popularStocks } from '@/lib/stockData';
 import { useLanguage } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { analyzeStock, buildStockInput } from '@/lib/masterAnalysis';
+import { getStrategyRecommendations } from '@/lib/strategyRecommendation';
+import { DEFAULT_PARAMS, runEngine } from '@/lib/tacticalEngine';
 
 /* ------------------------------------------------------------------ */
 /* Shared helpers                                                      */
 /* ------------------------------------------------------------------ */
 
-const RECENT_KEY = 'stockpulse_recent_stocks'; // same store StockSearch uses
+const RECENT_KEY = 'stockpulse_recent_stocks';
 const MAX_RECENT = 8;
 
 function recentStocks(): Stock[] {
@@ -90,6 +96,14 @@ const fmtDate = (iso: string) => {
     : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
+const pct = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
+
+function sma(values: number[], period: number): number | null {
+  if (values.length < period) return null;
+  const slice = values.slice(-period);
+  return slice.reduce((a, b) => a + b, 0) / period;
+}
+
 type TimeFrame = '1M' | '3M' | '6M' | '1Y' | '5Y' | 'All';
 const TIME_FRAMES: { label: TimeFrame; days: number | null }[] = [
   { label: '1M', days: 21 },
@@ -109,6 +123,7 @@ interface ScrubPoint { time: string; price: number }
 function MobileHub() {
   const navigate = useNavigate();
   const { t } = useLanguage();
+  const recents = useMemo(() => recentStocks(), []);
 
   const handleSelect = (stock: Stock) => navigate(`/m/${stock.symbol}`);
 
@@ -122,7 +137,7 @@ function MobileHub() {
             </div>
             <div>
               <h1 className="text-lg font-bold tracking-tight">StockPulse Mobile</h1>
-              <p className="text-[11px] text-muted-foreground">{t('appSubtitle')}</p>
+              <p className="text-[11px] text-muted-foreground">Rule-based decision cards, fast</p>
             </div>
           </Link>
           <Button
@@ -139,17 +154,23 @@ function MobileHub() {
       </header>
 
       <main className="mx-auto max-w-lg px-4 py-4 space-y-5 pb-24">
+        <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
+          <p className="text-sm font-medium">What this page gives you</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Pick a symbol to see a rule-based snapshot: master consensus, tactical state, key levels, and news — built from the same engines as the desktop, sized for a phone. Not financial advice.
+          </p>
+        </div>
+
         <StockSearch selectedStock={null} onSelectStock={handleSelect} />
 
-        <section>
-          <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-muted-foreground uppercase tracking-wide">
-            <TrendingUp className="h-4 w-4 text-primary" />
-            Popular
-          </h2>
-          <div className="overflow-hidden rounded-xl border border-border">
-            {popularStocks.map((s, i) => {
-              const up = s.changePercent >= 0;
-              return (
+        {recents.length > 0 && (
+          <section>
+            <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+              <Star className="h-4 w-4 text-yellow-400" />
+              Recent / Watchlist
+            </h2>
+            <div className="overflow-hidden rounded-xl border border-border">
+              {recents.map((s, i) => (
                 <button
                   key={s.symbol}
                   onClick={() => handleSelect(s)}
@@ -162,16 +183,54 @@ function MobileHub() {
                     <div className="font-semibold">{s.symbol}</div>
                     <div className="truncate text-xs text-muted-foreground">{s.name}</div>
                   </div>
-                  <div className="shrink-0 text-right font-mono text-sm">
-                    <div>{usd(s.price)}</div>
-                    <div className={cn('text-xs', up ? 'text-bullish' : 'text-bearish')}>
-                      {up ? '+' : ''}{s.changePercent.toFixed(2)}%
-                    </div>
-                  </div>
+                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
                 </button>
-              );
-            })}
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section>
+          <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+            <TrendingUp className="h-4 w-4 text-primary" />
+            Popular starters
+          </h2>
+          <div className="overflow-hidden rounded-xl border border-border">
+            {popularStocks.slice(0, 12).map((s, i) => (
+              <button
+                key={s.symbol}
+                onClick={() => handleSelect(s)}
+                className={cn(
+                  'flex w-full items-center justify-between gap-3 px-4 min-h-[56px] text-left transition-colors active:bg-accent hover:bg-accent/60',
+                  i > 0 && 'border-t border-border',
+                )}
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold">{s.symbol}</div>
+                  <div className="truncate text-xs text-muted-foreground">{s.name}</div>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="text-xs text-muted-foreground">{s.sector}</div>
+                </div>
+              </button>
+            ))}
           </div>
+          <p className="mt-2 text-[11px] text-muted-foreground px-1">
+            Prices/prices shown on the detail page are fetched live (or clearly marked simulated).
+          </p>
+        </section>
+
+        <section className="grid grid-cols-2 gap-3">
+          <Link to="/analysis" className="rounded-xl border border-border bg-card p-4 active:bg-accent">
+            <BarChart3 className="h-5 w-5 text-primary mb-2" />
+            <div className="text-sm font-medium">Analysis hub</div>
+            <div className="text-[11px] text-muted-foreground">Masters / agents / tactical</div>
+          </Link>
+          <Link to="/screener" className="rounded-xl border border-border bg-card p-4 active:bg-accent">
+            <Activity className="h-5 w-5 text-primary mb-2" />
+            <div className="text-sm font-medium">Screener</div>
+            <div className="text-[11px] text-muted-foreground">Focus / technical / news</div>
+          </Link>
         </section>
       </main>
     </div>
@@ -179,7 +238,7 @@ function MobileHub() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Scrub tooltip — renders the floating price chip while dragging      */
+/* Scrub tooltip                                                       */
 /* ------------------------------------------------------------------ */
 
 type ScrubTooltipProps = TooltipProps<number, string> & {
@@ -194,7 +253,6 @@ function ScrubTooltip({ active, payload, onScrub }: ScrubTooltipProps) {
 
   useEffect(() => {
     onScrub(point);
-    // point is recreated each render; compare by value inside onScrub
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, payload, onScrub]);
 
@@ -226,7 +284,6 @@ function MobileDetail({ symbol }: { symbol: string }) {
     isRealData, error, setSelectedStock,
   } = useStockData(initialStock);
 
-  // Keep the hook's selection in sync with the URL param (e.g. back/forward).
   const upper = symbol.toUpperCase();
   useEffect(() => {
     if (selectedStock.symbol !== upper) setSelectedStock(stockForSymbol(upper));
@@ -269,7 +326,7 @@ function MobileDetail({ symbol }: { symbol: string }) {
     : (selectedStock.changePercent ?? 0) >= 0;
   const stroke = rangeUp ? 'hsl(160, 84%, 39%)' : 'hsl(0, 72%, 51%)';
 
-  /* ── scrub state: big price mirrors the finger ── */
+  /* ── scrub state ── */
   const [scrub, setScrub] = useState<ScrubPoint | null>(null);
   const lastScrubTime = useRef<string | null>(null);
   const handleScrub = useCallback((point: ScrubPoint | null) => {
@@ -291,11 +348,72 @@ function MobileDetail({ symbol }: { symbol: string }) {
     else navigate('/m');
   };
 
+  /* ── derived rule-based signals (local, no API/AI) ── */
+  const analysis = useMemo(() => {
+    if (historicalData.length < 30) return null;
+    const input = buildStockInput(selectedStock, historicalData);
+    const masters = analyzeStock(upper, input);
+    const buy = masters.filter(m => m.verdict === 'BUY').length;
+    const hold = masters.filter(m => m.verdict === 'HOLD').length;
+    const watch = masters.filter(m => m.verdict === 'WATCH').length;
+    const sell = masters.filter(m => m.verdict === 'SELL' || m.verdict === 'AVOID').length;
+    const recs = getStrategyRecommendations(historicalData);
+    const combined = recs.recommendations.find(r => r.strategy === 'Combined Signal') ?? null;
+    const tactical = runEngine(historicalData, DEFAULT_PARAMS);
+
+    const closes = historicalData.map(d => d.close);
+    const sma20 = sma(closes, 20);
+    const sma50 = sma(closes, 50);
+    const sma200 = sma(closes, 200);
+    const price = closes[closes.length - 1] ?? selectedStock.price;
+
+    const last252 = historicalData.slice(-252);
+    const w52High = last252.length ? Math.max(...last252.map(d => d.high)) : selectedStock.week52High;
+    const w52Low = last252.length ? Math.min(...last252.map(d => d.low)) : selectedStock.week52Low;
+    const rangePos = w52High > w52Low ? ((price - w52Low) / (w52High - w52Low)) * 100 : 50;
+
+    let verdict = 'MIXED';
+    let tone: 'bull' | 'bear' | 'neutral' = 'neutral';
+    if (tactical?.blocked || sell >= 7) { verdict = 'CAUTION'; tone = 'bear'; }
+    else if (buy >= 6 && (combined?.action ?? 'HOLD') !== 'SELL') { verdict = 'BULLISH'; tone = 'bull'; }
+    else if (sell >= 5 && combined?.action === 'SELL') { verdict = 'BEARISH'; tone = 'bear'; }
+    else if (combined?.action === 'BUY' || buy >= 4) { verdict = 'LEAN BULLISH'; tone = 'bull'; }
+    else if (combined?.action === 'SELL' || sell >= 4) { verdict = 'LEAN BEARISH'; tone = 'bear'; }
+
+    const entryPx = tactical?.entry.entryPrice ?? tactical?.price ?? price;
+    const stopPx = tactical?.entry.stopLoss ?? tactical?.exit?.hardStop ?? null;
+    const targetPx = tactical?.entry.takeProfit ?? null;
+    const rr = (entryPx && stopPx && targetPx && Math.abs(entryPx - stopPx) > 0)
+      ? Math.abs(targetPx - entryPx) / Math.abs(entryPx - stopPx)
+      : null;
+    const sizePct = tactical?.sizing && DEFAULT_PARAMS.accountEquity > 0
+      ? (tactical.sizing.notional / DEFAULT_PARAMS.accountEquity) * 100
+      : null;
+
+    return {
+      verdict, tone, buy, hold, watch, sell,
+      combinedAction: combined?.action ?? 'HOLD',
+      combinedConfidence: combined?.confidence ?? 0,
+      reasons: (combined?.reasoning?.length ? combined.reasoning : (combined?.actionItems ?? [])).slice(0, 2),
+      tacticalState: tactical?.regime.state ?? 'N/A',
+      tacticalAction: tactical?.entry.action ?? 'N/A',
+      blocked: tactical?.blocked ?? null,
+      plan: tactical && !tactical.blocked ? {
+        entry: entryPx,
+        stop: stopPx,
+        target: targetPx,
+        rr,
+        sizePct,
+      } : null,
+      sma20, sma50, sma200, price, w52High, w52Low, rangePos,
+    };
+  }, [historicalData, selectedStock, upper]);
+
   /* ── key stats ── */
   const lastBar = historicalData[historicalData.length - 1];
   const last252 = historicalData.slice(-252);
-  const w52High = last252.length ? Math.max(...last252.map(d => d.high)) : selectedStock.week52High;
-  const w52Low = last252.length ? Math.min(...last252.map(d => d.low)) : selectedStock.week52Low;
+  const w52High = analysis?.w52High ?? (last252.length ? Math.max(...last252.map(d => d.high)) : selectedStock.week52High);
+  const w52Low = analysis?.w52Low ?? (last252.length ? Math.min(...last252.map(d => d.low)) : selectedStock.week52Low);
   const stats: { label: string; value: string }[] = [
     { label: 'Open', value: lastBar ? usd(lastBar.open) : '—' },
     { label: 'High', value: lastBar ? usd(lastBar.high) : '—' },
@@ -312,8 +430,8 @@ function MobileDetail({ symbol }: { symbol: string }) {
   const showSkeleton = isInitialLoading && !scrub;
 
   return (
-    <div className="min-h-screen bg-background text-foreground pb-24">
-      {/* 1. Sticky header */}
+    <div className="min-h-screen bg-background text-foreground pb-28">
+      {/* Sticky header */}
       <header className="sticky top-0 z-50 border-b border-border bg-card/90 backdrop-blur-sm px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <button
@@ -335,22 +453,17 @@ function MobileDetail({ symbol }: { symbol: string }) {
             aria-label={watching ? 'Remove from watchlist' : 'Add to watchlist'}
             aria-pressed={watching}
           >
-            <Star
-              className={cn(
-                'h-6 w-6 transition-colors',
-                watching ? 'fill-yellow-400 text-yellow-400' : 'text-muted-foreground',
-              )}
-            />
+            <Star className={cn('h-6 w-6 transition-colors', watching ? 'fill-yellow-400 text-yellow-400' : 'text-muted-foreground')} />
           </button>
         </div>
       </header>
 
-      {/* 2. Price summary */}
-      <section className="border-b border-border bg-card/40 px-5 py-6">
+      {/* Price summary */}
+      <section className="border-b border-border bg-card/40 px-5 py-5">
         <div className="flex items-end justify-between gap-4">
           <div className="min-w-0 flex-1">
             <span className="text-xs font-semibold uppercase text-muted-foreground">
-              {scrub ? fmtDate(scrub.time) : 'Live Price'}
+              {scrub ? fmtDate(scrub.time) : 'Last price'}
             </span>
             {showSkeleton ? (
               <Skeleton className="mt-1 h-12 w-40" />
@@ -361,14 +474,7 @@ function MobileDetail({ symbol }: { symbol: string }) {
             )}
           </div>
           {!showSkeleton && (
-            <div
-              className={cn(
-                'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-sm font-semibold',
-                dayUp
-                  ? 'border-success/30 bg-success/10 text-bullish'
-                  : 'border-destructive/30 bg-destructive/10 text-bearish',
-              )}
-            >
+            <div className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-sm font-semibold', dayUp ? 'border-success/30 bg-success/10 text-bullish' : 'border-destructive/30 bg-destructive/10 text-bearish')}>
               {dayUp ? <TrendingUp size={16} /> : <TrendingDown size={16} />}
               {selectedStock.change?.toFixed(2) ?? '0.00'} ({selectedStock.changePercent?.toFixed(2) ?? '0.00'}%)
             </div>
@@ -388,34 +494,25 @@ function MobileDetail({ symbol }: { symbol: string }) {
         </div>
       </section>
 
-      {/* 3. Timeframe selector + touch chart */}
+      {/* Chart */}
       <section className="border-b border-border bg-card/20 py-4">
         <div className="mb-3 flex gap-1.5 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {TIME_FRAMES.map(tf => (
             <button
               key={tf.label}
               onClick={() => setTimeFrame(tf.label)}
-              className={cn(
-                'min-h-[44px] flex-none rounded-full px-5 py-2 text-sm font-medium transition whitespace-nowrap',
-                timeFrame === tf.label
-                  ? 'bg-primary text-primary-foreground shadow-md'
-                  : 'bg-secondary text-muted-foreground hover:text-foreground',
-              )}
+              className={cn('min-h-[44px] flex-none rounded-full px-5 py-2 text-sm font-medium transition whitespace-nowrap', timeFrame === tf.label ? 'bg-primary text-primary-foreground shadow-md' : 'bg-secondary text-muted-foreground hover:text-foreground')}
               aria-pressed={timeFrame === tf.label}
             >
               {tf.label}
             </button>
           ))}
         </div>
-
-        {/* touch-pan-y: horizontal drag scrubs, vertical drag scrolls the page */}
-        <div className="h-[280px] w-full touch-pan-y select-none px-1">
+        <div className="h-[260px] w-full touch-pan-y select-none px-1">
           {showSkeleton ? (
             <Skeleton className="h-full w-full rounded-xl" />
           ) : chartData.length === 0 ? (
-            <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
-              No price data available for {selectedStock.symbol}
-            </div>
+            <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">No price data available for {selectedStock.symbol}</div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
@@ -427,56 +524,147 @@ function MobileDetail({ symbol }: { symbol: string }) {
                 </defs>
                 <XAxis dataKey="time" hide />
                 <YAxis domain={['dataMin - 1', 'dataMax + 1']} hide />
-                <Tooltip
-                  cursor={{ stroke: 'hsl(173, 80%, 50%)', strokeWidth: 1, strokeDasharray: '6 6' }}
-                  content={<ScrubTooltip onScrub={handleScrub} />}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="price"
-                  stroke={stroke}
-                  strokeWidth={2.5}
-                  fillOpacity={1}
-                  fill="url(#mobilePriceFill)"
-                  activeDot={{ r: 6, stroke: '#fff', strokeWidth: 2 }}
-                  isAnimationActive={false}
-                />
+                <Tooltip cursor={{ stroke: 'hsl(173, 80%, 50%)', strokeWidth: 1, strokeDasharray: '6 6' }} content={<ScrubTooltip onScrub={handleScrub} />} />
+                <Area type="monotone" dataKey="price" stroke={stroke} strokeWidth={2.5} fillOpacity={1} fill="url(#mobilePriceFill)" activeDot={{ r: 6, stroke: '#fff', strokeWidth: 2 }} isAnimationActive={false} />
               </AreaChart>
             </ResponsiveContainer>
           )}
         </div>
         <p className="mt-1 px-5 text-center text-[11px] text-muted-foreground">
-          Daily close — drag across the chart to scrub. Range {chartData.length ? `${fmtDate(chartData[0].time)} → ${fmtDate(chartData[chartData.length - 1].time)}` : '—'}
+          Daily close — drag to scrub. {chartData.length ? `${fmtDate(chartData[0].time)} → ${fmtDate(chartData[chartData.length - 1].time)}` : ''}
         </p>
       </section>
 
-      {/* 4. Key statistics */}
-      <section className="px-5 py-6">
-        <h2 className="mb-5 flex items-center gap-2 text-lg font-bold">
+      {/* Decision card — the value of this page */}
+      <section className="px-4 py-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-lg font-bold">
+            <Shield className="h-5 w-5 text-primary" />
+            Decision snapshot
+          </h2>
+          <Badge variant="outline" className="text-[10px]">Rule-based</Badge>
+        </div>
+
+        {!analysis ? (
+          <Card><CardContent className="p-4 text-sm text-muted-foreground flex items-center gap-2"><Activity className="h-4 w-4 animate-pulse" /> Computing signals…</CardContent></Card>
+        ) : (
+          <>
+            <Card className={cn(analysis.tone === 'bull' && 'border-emerald-500/30 bg-emerald-500/5', analysis.tone === 'bear' && 'border-red-500/30 bg-red-500/5')}>
+              <CardContent className="p-4 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">Verdict</div>
+                    <div className={cn('text-2xl font-extrabold', analysis.tone === 'bull' ? 'text-emerald-400' : analysis.tone === 'bear' ? 'text-red-400' : 'text-amber-400')}>
+                      {analysis.verdict}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xs text-muted-foreground">Pattern signal</div>
+                    <div className="font-mono font-semibold">{analysis.combinedAction} · {analysis.combinedConfidence}%</div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-2 text-center text-xs">
+                  <div className="rounded-md bg-emerald-500/10 py-2"><div className="font-bold text-emerald-400 text-base">{analysis.buy}</div><div className="text-muted-foreground">BUY</div></div>
+                  <div className="rounded-md bg-muted/50 py-2"><div className="font-bold text-base">{analysis.hold}</div><div className="text-muted-foreground">HOLD</div></div>
+                  <div className="rounded-md bg-amber-500/10 py-2"><div className="font-bold text-amber-400 text-base">{analysis.watch}</div><div className="text-muted-foreground">WATCH</div></div>
+                  <div className="rounded-md bg-red-500/10 py-2"><div className="font-bold text-red-400 text-base">{analysis.sell}</div><div className="text-muted-foreground">SELL/AVOID</div></div>
+                </div>
+
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <Badge variant="outline">Tactical: {analysis.tacticalState.replace(/_/g, ' ')}</Badge>
+                  <Badge variant="outline">Entry: {analysis.tacticalAction}</Badge>
+                </div>
+
+                {analysis.blocked && (
+                  <div className="text-xs text-red-400 flex items-start gap-1.5">
+                    <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                    <span>Tactical halt: {analysis.blocked}</span>
+                  </div>
+                )}
+
+                {analysis.reasons.length > 0 && (
+                  <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4">
+                    {analysis.reasons.map((r, i) => <li key={i}>{r}</li>)}
+                  </ul>
+                )}
+
+                <p className="text-[11px] text-muted-foreground">
+                  Combines 12 master-model votes + rule-based pattern signal + tactical halt check. Shared inputs; not independent confirmation or advice.
+                </p>
+              </CardContent>
+            </Card>
+
+            {/* Key levels / plan */}
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base flex items-center gap-2"><Target className="h-4 w-4 text-primary" />Key levels & plan</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                  <LevelRow label="SMA 20" value={analysis.sma20} price={analysis.price} />
+                  <LevelRow label="SMA 50" value={analysis.sma50} price={analysis.price} />
+                  <LevelRow label="SMA 200" value={analysis.sma200} price={analysis.price} />
+                  <div className="flex items-center justify-between border-b border-border pb-1.5">
+                    <span className="text-muted-foreground">52W range</span>
+                    <span className="font-mono text-xs">{analysis.rangePos.toFixed(0)}%</span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-md bg-muted/40 p-2">
+                    <div className="text-muted-foreground">52W Low</div>
+                    <div className="font-mono font-semibold">{usd(analysis.w52Low)}</div>
+                  </div>
+                  <div className="rounded-md bg-muted/40 p-2">
+                    <div className="text-muted-foreground">52W High</div>
+                    <div className="font-mono font-semibold">{usd(analysis.w52High)}</div>
+                  </div>
+                </div>
+                {analysis.plan ? (
+                  <div className="rounded-md border border-border p-3 space-y-1.5">
+                    <div className="text-xs font-medium text-muted-foreground">Tactical plan (rule-based)</div>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div>Entry <span className="font-mono float-right">{usd(analysis.plan.entry)}</span></div>
+                      <div>Stop <span className="font-mono float-right">{analysis.plan.stop ? usd(analysis.plan.stop) : '—'}</span></div>
+                      <div>Target <span className="font-mono float-right">{analysis.plan.target ? usd(analysis.plan.target) : '—'}</span></div>
+                      <div>R/R <span className="font-mono float-right">{analysis.plan.rr ? analysis.plan.rr.toFixed(2) : '—'}</span></div>
+                    </div>
+                    {analysis.plan.sizePct != null && <div className="text-[11px] text-muted-foreground">Suggested size: {analysis.plan.sizePct.toFixed(1)}% (model output, not advice)</div>}
+                  </div>
+                ) : (
+                  <div className="text-xs text-muted-foreground rounded-md bg-muted/30 p-3">
+                    No active tactical entry plan (blocked/hold). Use levels above as context, not instructions.
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </>
+        )}
+      </section>
+
+      {/* Key statistics */}
+      <section className="px-5 py-2 pb-6">
+        <h2 className="mb-4 flex items-center gap-2 text-lg font-bold">
           <Info className="h-5 w-5 text-primary" />
-          Key Statistics
+          Key statistics
         </h2>
         {showSkeleton ? (
           <div className="grid grid-cols-2 gap-x-6 gap-y-5">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} className="h-10 w-full" />
-            ))}
+            {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-10 w-full" />)}
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-x-6 gap-y-5">
             {stats.map(stat => (
               <div key={stat.label} className="flex items-center justify-between border-b border-border pb-2 gap-2">
                 <span className="text-sm font-medium text-muted-foreground">{stat.label}</span>
-                <span className="truncate text-right text-[15px] font-semibold font-mono tracking-tight">
-                  {stat.value}
-                </span>
+                <span className="truncate text-right text-[15px] font-semibold font-mono tracking-tight">{stat.value}</span>
               </div>
             ))}
           </div>
         )}
       </section>
 
-      {/* 5. News feed */}
+      {/* News */}
       <section className="px-5 pb-6">
         <h2 className="mb-3 flex items-center gap-2 text-lg font-bold">
           <Newspaper className="h-5 w-5 text-primary" />
@@ -485,21 +673,44 @@ function MobileDetail({ symbol }: { symbol: string }) {
         <StockNews symbol={selectedStock.symbol} />
       </section>
 
-      {/* 6. Fixed action bar */}
-      <div className="fixed inset-x-0 bottom-0 z-50 border-t border-border bg-card/95 p-4 shadow-[0_-8px_20px_rgba(0,0,0,0.3)] backdrop-blur-lg">
-        <div className="mx-auto grid max-w-lg grid-cols-2 gap-3">
-          <Button asChild variant="secondary" className="h-12 rounded-xl text-sm font-bold">
-            <Link to="/m">
-              <Search className="h-4 w-4" /> Change symbol
+      {/* Fixed action bar */}
+      <div className="fixed inset-x-0 bottom-0 z-50 border-t border-border bg-card/95 p-3 shadow-[0_-8px_20px_rgba(0,0,0,0.3)] backdrop-blur-lg">
+        <div className="mx-auto grid max-w-lg grid-cols-3 gap-2">
+          <Button variant={watching ? 'secondary' : 'outline'} className="h-12 rounded-xl text-xs font-bold gap-1.5" onClick={toggleWatch}>
+            <Star className={cn('h-4 w-4', watching && 'fill-yellow-400 text-yellow-400')} />
+            {watching ? 'Saved' : 'Watch'}
+          </Button>
+          <Button asChild variant="secondary" className="h-12 rounded-xl text-xs font-bold gap-1.5">
+            <Link to={`/analysis?symbol=${selectedStock.symbol}&tab=masters`}>
+              <Brain className="h-4 w-4" /> Analysis
             </Link>
           </Button>
-          <Button asChild className="h-12 rounded-xl text-sm font-bold shadow-lg">
+          <Button asChild className="h-12 rounded-xl text-xs font-bold gap-1.5 shadow-lg">
             <Link to={`/?symbol=${selectedStock.symbol}`} onClick={allowFullSite}>
-              Full analysis
+              <Monitor className="h-4 w-4" /> Full site
             </Link>
           </Button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function LevelRow({ label, value, price }: { label: string; value: number | null; price: number }) {
+  if (value == null) return (
+    <div className="flex items-center justify-between border-b border-border pb-1.5">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-mono text-xs">—</span>
+    </div>
+  );
+  const above = price >= value;
+  const dist = ((price - value) / value) * 100;
+  return (
+    <div className="flex items-center justify-between border-b border-border pb-1.5 gap-2">
+      <span className="text-muted-foreground">{label}</span>
+      <span className={cn('font-mono text-xs', above ? 'text-emerald-400' : 'text-red-400')}>
+        {usd(value)} <span className="text-muted-foreground">({pct(dist)})</span>
+      </span>
     </div>
   );
 }
