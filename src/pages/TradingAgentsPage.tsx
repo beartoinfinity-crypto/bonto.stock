@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -101,6 +101,7 @@ export default function TradingAgentsPage({ embedded = false }: { embedded?: boo
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stageStatus, setStageStatus] = useState<StageStatus | null>(null);
+  const lastAutoRun = useRef<string>('');
 
   // Resolve a symbol into a self-consistent stock + history, regardless of
   // whether it's a curated universe symbol or a typed custom one. Uses live data
@@ -182,6 +183,17 @@ export default function TradingAgentsPage({ embedded = false }: { embedded?: boo
   };
 
   const final = result?.final;
+  // In the unified Analysis hub the symbol is chosen in the top bar; auto-run
+  // so the tab shows a real report instead of an empty "press Analyze" prompt.
+  useEffect(() => {
+    if (!embedded) return;
+    const sym = symbol.trim().toUpperCase();
+    if (!sym || sym === lastAutoRun.current || running) return;
+    lastAutoRun.current = sym;
+    void analyze(sym);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedded, symbol]);
+
   const ratingStyle = final ? RATING_STYLES[final.rating] : null;
 
   return (
@@ -204,29 +216,41 @@ export default function TradingAgentsPage({ embedded = false }: { embedded?: boo
 
         <Card>
           <CardContent className="p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row gap-3 items-stretch">
-              <div className="flex-1 flex gap-2">
-                <Input
-                  placeholder="Enter ticker, e.g. NVDA, AAPL or a custom symbol"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && analyze(search)}
-                  disabled={running}
-                />
-                <Button variant="outline" onClick={() => analyze(search)} disabled={running} className="shrink-0">
-                  Search
+            {!embedded ? (
+              <div className="flex flex-col sm:flex-row gap-3 items-stretch">
+                <div className="flex-1 flex gap-2">
+                  <Input
+                    placeholder="Enter ticker, e.g. NVDA, AAPL or a custom symbol"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && analyze(search)}
+                    disabled={running}
+                  />
+                  <Button variant="outline" onClick={() => analyze(search)} disabled={running} className="shrink-0">
+                    Search
+                  </Button>
+                </div>
+                <Button onClick={() => analyze(search.trim() ? search : symbol)} disabled={running} className="gap-2 shrink-0">
+                  {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <SearchCode className="h-4 w-4" />}
+                  {running ? 'Analyzing...' : 'Analyze'}
                 </Button>
               </div>
-              <Button onClick={() => analyze(search.trim() ? search : symbol)} disabled={running} className="gap-2 shrink-0">
-                {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <SearchCode className="h-4 w-4" />}
-                {running ? 'Analyzing…' : 'Analyze'}
-              </Button>
-            </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-sm text-muted-foreground">
+                  Rule-based multi-agent report for the symbol selected above. No AI APIs.
+                </div>
+                <Button variant="outline" size="sm" onClick={() => { lastAutoRun.current = symbol; void analyze(symbol); }} disabled={running} className="gap-2 shrink-0">
+                  {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <SearchCode className="h-4 w-4" />}
+                  {running ? 'Analyzing...' : 'Re-run report'}
+                </Button>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <span>Now analyzing</span>
+              <span>{running ? 'Analyzing' : result ? 'Report for' : 'Ready for'}</span>
               <Badge variant="outline" className="font-mono">{symbol || '—'}</Badge>
-              {!running && !result && (
-                <span className="hidden sm:inline">— type a ticker and hit <b>Analyze</b> to run the full pipeline in one step</span>
+              {!embedded && !running && !result && (
+                <span className="hidden sm:inline">- type a ticker and hit <b>Analyze</b> to run the full pipeline in one step</span>
               )}
             </div>
           </CardContent>
@@ -244,7 +268,7 @@ export default function TradingAgentsPage({ embedded = false }: { embedded?: boo
           <Card>
             <CardContent className="p-10 text-center text-muted-foreground">
               <SearchCode className="h-10 w-10 mx-auto mb-3 text-muted-foreground/40" />
-              <p>Select or type a symbol and press <b>Analyze</b> to produce a full multi-agent report for {symbol || 'your stock'}.</p>
+              <p>{embedded ? <>Preparing multi-agent report for <b>{symbol || 'your stock'}</b>...</> : <>Select or type a symbol and press <b>Analyze</b> to produce a full multi-agent report for {symbol || 'your stock'}.</>}</p>
             </CardContent>
           </Card>
         )}
