@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const quoteMock = vi.fn();
 const histMock = vi.fn();
+const edgeAvailableMock = vi.fn();
 
 function makeBars(count = 120) {
   return Array.from({ length: count }, (_, i) => ({
@@ -21,7 +22,7 @@ vi.mock('@/lib/stockApi', () => ({
 }));
 
 vi.mock('@/lib/edgeFn', () => ({
-  isEdgeFnAvailable: () => Promise.resolve(false),
+  isEdgeFnAvailable: () => edgeAvailableMock(),
   edgeFn: () => Promise.resolve({ data: null, error: null }),
 }));
 
@@ -42,6 +43,8 @@ beforeEach(() => {
   localStorage.clear();
   quoteMock.mockReset();
   histMock.mockReset();
+  edgeAvailableMock.mockReset();
+  edgeAvailableMock.mockResolvedValue(false);
   quoteMock.mockImplementation(async (symbol: string) => ({
     data: { symbol, price: 110, change: 1, changePercent: 0.9 },
     isRealData: true,
@@ -96,9 +99,27 @@ describe('useScreenerData shared cache', () => {
     await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'));
     expect(histMock).toHaveBeenCalledTimes(2);
 
+    const edgeCallsBeforeRefresh = edgeAvailableMock.mock.calls.length;
     fireEvent.click(screen.getByText('refresh'));
     await waitFor(() => expect(histMock).toHaveBeenCalledTimes(4));
     await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'));
+    // Same-day news/social sentiment is reused, avoiding edge-function spam.
+    expect(edgeAvailableMock).toHaveBeenCalledTimes(edgeCallsBeforeRefresh);
+  });
+
+  it('falls back to the cloud-mirrored cache on another browser', async () => {
+    const Probe = await loadHook();
+    const first = render(<Probe />);
+    await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'));
+    first.unmount();
+    expect(localStorage.getItem('stockpulse_screener_results')).toBeTruthy();
+
+    localStorage.removeItem('stockpulse_screener_results_v2');
+    const OtherBrowser = await loadHook();
+    render(<OtherBrowser />);
+    await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'));
+    expect(screen.getByTestId('from-cache').textContent).toBe('true');
+    expect(histMock).toHaveBeenCalledTimes(2);
   });
 
   it('does not reuse a cache from a previous day', async () => {

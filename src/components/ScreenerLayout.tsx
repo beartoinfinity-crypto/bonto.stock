@@ -1,6 +1,8 @@
 ﻿import { Link, useLocation } from 'react-router-dom';
 import { ArrowLeft, RefreshCw, Database, Zap, Target, LineChart, Newspaper, Gem } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Progress } from '@/components/ui/progress';
 import { cn } from '@/lib/utils';
 
 interface Props {
@@ -11,6 +13,21 @@ interface Props {
   isLoading: boolean;
   onRefresh: () => void;
   children: React.ReactNode;
+}
+
+/** Shared progress indicator: one run serves all tabs, so switching tabs never restarts it. */
+export function ScreenerProgress({ progress, totalStocks }: { progress: number; totalStocks: number }) {
+  return (
+    <Card>
+      <CardContent className="py-4">
+        <div className="flex justify-between mb-2 text-sm text-muted-foreground">
+          <span>Refreshing today's screen (one shared run) · {progress}/{totalStocks}</span>
+          <span className="hidden sm:inline">Switching tabs keeps this run</span>
+        </div>
+        <Progress value={totalStocks > 0 ? (progress / totalStocks) * 100 : 0} className="h-2" />
+      </CardContent>
+    </Card>
+  );
 }
 
 const TABS = [

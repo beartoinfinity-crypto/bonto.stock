@@ -4,14 +4,13 @@ import { ArrowUpDown, Filter, FlaskConical } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { useScreenerData } from '@/hooks/useScreenerData';
-import { ScreenerLayout } from '@/components/ScreenerLayout';
+import { ScreenerLayout, ScreenerProgress } from '@/components/ScreenerLayout';
 import { PoliticianTrades } from '@/components/PoliticianTrades';
 import { cn } from '@/lib/utils';
 
@@ -52,7 +51,7 @@ export default function ScreenerNews() {
 
   return (
     <ScreenerLayout title="News & Social Screener" subtitle="Find stocks with notable news catalysts and social confirmation/divergence (rule-based)." lastUpdated={lastUpdated} fromCache={fromCache} isLoading={isLoading} onRefresh={() => refreshAll(true)}>
-      {isLoading && <Card><CardContent className="py-4"><div className="flex justify-between mb-2 text-sm text-muted-foreground"><span>Analyzing stocks...</span><span>{progress}/{totalStocks}</span></div><Progress value={totalStocks ? (progress / totalStocks) * 100 : 0} className="h-2" /></CardContent></Card>}
+      {isLoading && <ScreenerProgress progress={progress} totalStocks={totalStocks} />}
       <Card className="border-blue-500/20 bg-blue-500/5"><CardContent className="py-4 text-sm text-muted-foreground"><span className="font-medium text-foreground">Signal note:</span> News is keyword-classified from recent headlines (10 days). Social sentiment comes from the configured edge function when available. Neither is a recommendation; use them as catalyst/focus clues alongside the pattern and forecast signals.</CardContent></Card>
       <Card>
         <CardHeader className="pb-3"><div className="flex items-center gap-2"><Filter className="h-4 w-4 text-muted-foreground" /><CardTitle className="text-base">Filters</CardTitle></div></CardHeader>

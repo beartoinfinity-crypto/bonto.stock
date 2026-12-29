@@ -4,14 +4,13 @@ import { AlertTriangle, TrendingUp, TrendingDown, Minus, ArrowUpDown, Filter, Fl
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { useScreenerData } from '@/hooks/useScreenerData';
-import { ScreenerLayout } from '@/components/ScreenerLayout';
+import { ScreenerLayout, ScreenerProgress } from '@/components/ScreenerLayout';
 import { cn } from '@/lib/utils';
 
 type DirFilter = 'all' | 'bullish' | 'bearish';
@@ -81,17 +80,7 @@ const ScreenerFocus = () => {
       isLoading={isLoading}
       onRefresh={() => refreshAll(true)}
     >
-      {isLoading && (
-        <Card>
-          <CardContent className="py-4">
-            <div className="flex justify-between mb-2 text-sm text-muted-foreground">
-              <span>Analyzing stocks...</span>
-              <span>{progress} / {totalStocks}</span>
-            </div>
-            <Progress value={totalStocks > 0 ? (progress / totalStocks) * 100 : 0} className="h-2" />
-          </CardContent>
-        </Card>
-      )}
+      {isLoading && <ScreenerProgress progress={progress} totalStocks={totalStocks} />}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <Card><CardContent className="pt-6"><div className="text-2xl font-bold text-amber-400">{stats.high}</div><p className="text-xs text-muted-foreground">High focus (score ≥ 55)</p></CardContent></Card>

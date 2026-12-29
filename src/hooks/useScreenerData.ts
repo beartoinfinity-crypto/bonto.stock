@@ -70,9 +70,19 @@ const BEARISH_KEYWORDS = [
   'recession', 'slowdown', 'cut', 'cuts', 'lower', 'lowers', 'slash',
 ];
 
-const SOCIAL_REQUEST_GAP_MS = 1200;
-let socialQueue: Promise<void> = Promise.resolve();
-let socialLastRunAt = 0;
+// Circuit breaker: when the edge function rate-limits us, stop hammering it.
+let newsBlockedUntil = 0;
+
+function noteNewsBlocked(status: number): void {
+  if (status === 429 || status === 503) {
+    // Back off for the rest of this run / next few minutes.
+    newsBlockedUntil = Math.max(newsBlockedUntil, Date.now() + 5 * 60 * 1000);
+  }
+}
+
+function isNewsBlocked(): boolean {
+  return Date.now() < newsBlockedUntil;
+}
 
 function classifyArticle(headline: string, summary: string): 'bullish' | 'bearish' | 'neutral' {
   const text = `${headline} ${summary}`.toLowerCase();
@@ -87,11 +97,17 @@ function classifyArticle(headline: string, summary: string): 'bullish' | 'bearis
 
 async function fetchNewsSentiment(symbol: string): Promise<NewsSentimentSummary | null> {
   try {
-    if (!(await isEdgeFnAvailable())) return null;
+    if (isNewsBlocked() || !(await isEdgeFnAvailable())) return null;
     const { data: articles, error } = await edgeFn<Array<{ headline: string; summary: string; datetime: number }>>(
       `stock-data?symbol=${encodeURIComponent(symbol)}&action=news`,
     );
-    if (error || !Array.isArray(articles) || articles.length === 0) return null;
+    if (error) {
+      const msg = String((error as { message?: string })?.message ?? error);
+      const status = /429/.test(msg) ? 429 : /503/.test(msg) ? 503 : 0;
+      if (status) noteNewsBlocked(status);
+      return null;
+    }
+    if (!Array.isArray(articles) || articles.length === 0) return null;
 
     const tenDaysAgo = Date.now() / 1000 - 10 * 24 * 60 * 60;
     const recent = articles.filter(a => a.datetime >= tenDaysAgo);
@@ -115,20 +131,10 @@ async function fetchNewsSentiment(symbol: string): Promise<NewsSentimentSummary 
   }
 }
 
-async function runQueuedSocialSentiment(symbol: string, action: string): Promise<SocialSentimentSummary | null> {
-  if (!(await isEdgeFnAvailable())) return null;
-  const previous = socialQueue;
-  let releaseQueue!: () => void;
-  socialQueue = new Promise<void>((resolve) => { releaseQueue = resolve; });
-
-  await previous;
+async function fetchSocialSentiment(symbol: string, action: string): Promise<SocialSentimentSummary | null> {
   try {
-    const elapsed = Date.now() - socialLastRunAt;
-    if (elapsed < SOCIAL_REQUEST_GAP_MS) {
-      await new Promise((resolve) => setTimeout(resolve, SOCIAL_REQUEST_GAP_MS - elapsed));
-    }
+    if (isNewsBlocked() || !(await isEdgeFnAvailable())) return null;
     const { data, error } = await edgeFn('social-sentiment', { symbol, action });
-    socialLastRunAt = Date.now();
     if (error || !data?.success || !data?.data) return null;
     return {
       sentiment: data.data.sentiment,
@@ -139,17 +145,6 @@ async function runQueuedSocialSentiment(symbol: string, action: string): Promise
       source: data.data.source,
     };
   } catch {
-    socialLastRunAt = Date.now();
-    return null;
-  } finally {
-    releaseQueue();
-  }
-}
-
-async function fetchSocialSentiment(symbol: string, action: string): Promise<SocialSentimentSummary | null> {
-  try {
-    return await runQueuedSocialSentiment(symbol, action);
-  } catch {
     return null;
   }
 }
@@ -157,6 +152,10 @@ async function fetchSocialSentiment(symbol: string, action: string): Promise<Soc
 // --- Local persistence helpers ---
 
 const SCREENER_CACHE_KEY = 'stockpulse_screener_results_v2';
+// Cloud-synced mirror (DOCUMENT_KEYS) of a completed same-day screen, so a
+// second browser/device can reuse today's results without re-analyzing 63 stocks.
+const SCREENER_CLOUD_KEY = 'stockpulse_screener_results';
+const SENTIMENT_CACHE_KEY = 'stockpulse_screener_sentiment_v1';
 
 interface DBSignalData {
   signal: StrategyRecommendation;
@@ -173,6 +172,45 @@ interface DBSignalData {
 interface StoredScreenerData {
   entries: Record<string, DBSignalData>;
   computedAt: string;
+}
+
+interface SentimentEntry {
+  news: NewsSentimentSummary | null;
+  social: SocialSentimentSummary | null;
+}
+
+interface StoredSentiment {
+  dateKey: string;
+  entries: Record<string, SentimentEntry>;
+}
+
+function localDateKey(d = new Date()): string {
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function loadSentiment(symbol: string): SentimentEntry | null {
+  try {
+    const raw = storage.getItem(SENTIMENT_CACHE_KEY);
+    if (!raw) return null;
+    const stored: StoredSentiment = JSON.parse(raw);
+    if (stored.dateKey !== localDateKey()) return null;
+    return stored.entries?.[symbol] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSentiment(symbol: string, entry: SentimentEntry): void {
+  try {
+    const raw = storage.getItem(SENTIMENT_CACHE_KEY);
+    let stored: StoredSentiment = { dateKey: localDateKey(), entries: {} };
+    if (raw) {
+      const parsed: StoredSentiment = JSON.parse(raw);
+      if (parsed?.dateKey === localDateKey() && parsed.entries) stored = parsed;
+    }
+    stored.entries[symbol] = entry;
+    storage.setItem(SENTIMENT_CACHE_KEY, JSON.stringify(stored));
+  } catch { /* quota — sentiment reuse is best-effort */ }
 }
 
 function attachFocus(row: Omit<ScreenerResult, 'focus'>): ScreenerResult {
@@ -195,9 +233,9 @@ export function isSameLocalDay(a: Date, b: Date): boolean {
     && a.getDate() === b.getDate();
 }
 
-function readStoredEntries(): StoredScreenerData | null {
+function readStoredEntries(key = SCREENER_CACHE_KEY): StoredScreenerData | null {
   try {
-    const raw = storage.getItem(SCREENER_CACHE_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const stored: StoredScreenerData = JSON.parse(raw);
     if (!stored.entries || Object.keys(stored.entries).length === 0) return null;
@@ -224,10 +262,8 @@ function rowFromStored(stock: ScreenerStock, row: DBSignalData): ScreenerResult 
   });
 }
 
-function loadFromCache(): { results: ScreenerResult[]; computedAt: Date; complete: boolean } | null {
-  const stored = readStoredEntries();
+function cacheToResults(stored: StoredScreenerData | null): { results: ScreenerResult[]; computedAt: Date; complete: boolean } | null {
   if (!stored) return null;
-
   const results: ScreenerResult[] = [];
   for (const stock of screenerStocks) {
     const row = stored.entries[stock.symbol];
@@ -241,8 +277,18 @@ function loadFromCache(): { results: ScreenerResult[]; computedAt: Date; complet
   };
 }
 
-/** Merge completed rows into the cache so a partial run survives a reload or tab switch. */
-function saveToCache(results: ScreenerResult[]): void {
+function loadFromCache(): { results: ScreenerResult[]; computedAt: Date; complete: boolean } | null {
+  const local = cacheToResults(readStoredEntries(SCREENER_CACHE_KEY));
+  if (local?.complete) return local;
+  // Cloud-hydrated copy from another browser/device (see SCREENER_CLOUD_KEY).
+  const cloud = cacheToResults(readStoredEntries(SCREENER_CLOUD_KEY));
+  if (cloud && cloud.computedAt.getTime() > (local?.computedAt.getTime() ?? 0)) return cloud;
+  return local;
+}
+
+/** Merge completed rows into the local cache so a partial run survives a reload
+ * or tab switch. On a completed run, also mirror once to the cloud-synced key. */
+function saveToCache(results: ScreenerResult[], mirrorToCloud = false): void {
   try {
     const entries: Record<string, DBSignalData> = { ...(readStoredEntries()?.entries ?? {}) };
     for (const r of results) {
@@ -263,6 +309,9 @@ function saveToCache(results: ScreenerResult[]): void {
     if (Object.keys(entries).length === 0) return;
     const data: StoredScreenerData = { entries, computedAt: new Date().toISOString() };
     storage.setItem(SCREENER_CACHE_KEY, JSON.stringify(data));
+    if (mirrorToCloud && results.every(r => !r.isLoading)) {
+      storage.setItem(SCREENER_CLOUD_KEY, JSON.stringify(data));
+    }
   } catch (e) {
     console.warn('Failed to save screener results to cache:', e);
   }
@@ -304,11 +353,13 @@ function getSnapshot(): ScreenerStoreState {
 
 async function analyzeStock(stock: ScreenerStock): Promise<ScreenerResult> {
   try {
-    const [quoteResult, histResult, newsSentiment] = await Promise.all([
+    const cachedSentiment = loadSentiment(stock.symbol);
+    const [quoteResult, histResult, freshNews] = await Promise.all([
       fetchStockQuote(stock.symbol),
       fetchHistoricalData(stock.symbol),
-      fetchNewsSentiment(stock.symbol),
+      cachedSentiment ? Promise.resolve(null) : fetchNewsSentiment(stock.symbol),
     ]);
+    const newsSentiment = cachedSentiment ? cachedSentiment.news : freshNews;
 
     const price = quoteResult.data?.price ?? null;
     const change = quoteResult.data?.change ?? null;
@@ -329,10 +380,15 @@ async function analyzeStock(stock: ScreenerStock): Promise<ScreenerResult> {
     const forecast = isSimulated ? null : computeForecastSignal(dataToAnalyze, 30);
 
     const action = combinedSignal?.action || 'HOLD';
-    const socialSentiment = await Promise.race([
-      fetchSocialSentiment(stock.symbol, action),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), 15000)),
-    ]);
+    let socialSentiment = cachedSentiment?.social ?? null;
+    if (!cachedSentiment) {
+      // Best-effort and bounded: social is a secondary hint, never block the scan.
+      socialSentiment = await Promise.race([
+        fetchSocialSentiment(stock.symbol, action),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 4000)),
+      ]);
+      saveSentiment(stock.symbol, { news: newsSentiment, social: socialSentiment });
+    }
 
     return attachFocus({
       stock, combinedSignal, marketCondition, forecast, isLoading: false, error: null, isSimulated,
@@ -387,7 +443,7 @@ function ensureLoaded(force = false): Promise<void> {
   });
 
   activeRun = (async () => {
-    const batchSize = 2;
+    const batchSize = 6;
     for (let i = 0; i < screenerStocks.length; i += batchSize) {
       const batch = screenerStocks.slice(i, i + batchSize);
       const pending = batch
@@ -403,9 +459,10 @@ function ensureLoaded(force = false): Promise<void> {
         progress: Math.min(i + batchSize, screenerStocks.length),
       });
       if (i + batchSize < screenerStocks.length) {
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await new Promise(resolve => setTimeout(resolve, 100));
       }
     }
+    saveToCache(updatedResults, true);
     setState({ isLoading: false, lastUpdated: new Date(), fromCache: false });
   })().finally(() => { activeRun = null; });
 
